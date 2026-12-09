@@ -1,0 +1,119 @@
+name: Build Android APK
+
+run-name: Build Android APK (${{ inputs.source_ref }})
+
+on:
+  workflow_dispatch:
+    inputs:
+      source_ref:
+        description: "Branch or commit to build"
+        required: true
+        default: "fmv-overlay-profiling"
+        type: string
+
+permissions:
+  contents: read
+
+jobs:
+  build:
+    name: Build arm64 Android APK
+    runs-on: ubuntu-24.04
+    timeout-minutes: 90
+
+    steps:
+      - name: Check out hakuX source
+        uses: actions/checkout@v4
+        with:
+          ref: ${{ inputs.source_ref }}
+          submodules: recursive
+          fetch-depth: 0
+
+      - name: Set up Java 21
+        uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: "21"
+
+      - name: Set up Android SDK
+        uses: android-actions/setup-android@v3
+
+      - name: Install Android build packages
+        shell: bash
+        run: |
+          yes | sdkmanager --licenses >/dev/null || true
+          sdkmanager \
+            "platform-tools" \
+            "platforms;android-36" \
+            "build-tools;36.1.0" \
+            "ndk;29.0.14206865" \
+            "cmake;3.31.6"
+          echo "ANDROID_NDK=$ANDROID_HOME/ndk/29.0.14206865" >> "$GITHUB_ENV"
+
+      - name: Install Ninja
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y ninja-build
+
+      - name: Fetch pinned native dependencies
+        shell: bash
+        run: |
+          set -euxo pipefail
+          DEPS="$RUNNER_TEMP/native-deps"
+          mkdir -p "$DEPS/root/subprojects"
+
+          git clone --depth 1 --branch 1.4.304 --recurse-submodules \
+            https://github.com/zeux/volk.git "$DEPS/volk"
+
+          git clone --depth 1 --branch 16.1.0 --recurse-submodules \
+            https://github.com/KhronosGroup/glslang.git "$DEPS/glslang"
+
+          git clone --depth 1 --branch vulkan-sdk-1.4.328.0 \
+            https://github.com/KhronosGroup/SPIRV-Reflect.git "$DEPS/spirv_reflect"
+
+          git clone --depth 1 --branch v3.3.0 \
+            https://github.com/GPUOpen-LibrariesAndSDKs/VulkanMemoryAllocator.git "$DEPS/vma"
+
+          git clone --depth 1 --branch release-3.4.18 \
+            https://github.com/libsdl-org/SDL.git "$DEPS/SDL3"
+
+          git clone https://github.com/bylaws/libadrenotools.git "$DEPS/adrenotools"
+          git -C "$DEPS/adrenotools" checkout 8fae8ce254dfc1344527e05301e43f37dea2df80
+          git -C "$DEPS/adrenotools" submodule update --init --recursive
+          git -C "$DEPS/adrenotools" apply "$GITHUB_WORKSPACE/tools/native/adrenotools-kgsl-context-priority.patch"
+
+          git clone https://github.com/xemu-project/nv2a_vsh_cpu.git \
+            "$DEPS/root/subprojects/nv2a_vsh_cpu"
+          git -C "$DEPS/root/subprojects/nv2a_vsh_cpu" checkout 561fe80da57a881f89000256b459440c0178a7ce
+
+          git clone https://gitlab.freedesktop.org/slirp/libslirp.git "$DEPS/libslirp"
+          git -C "$DEPS/libslirp" checkout 26be815b
+
+          echo "NC_DEPS=$DEPS" >> "$GITHUB_ENV"
+
+      - name: Configure native core
+        run: |
+          cmake -S native -B build/native/core -G Ninja \
+            -DCMAKE_TOOLCHAIN_FILE="$ANDROID_NDK/build/cmake/android.toolchain.cmake" \
+            -DANDROID_ABI=arm64-v8a \
+            -DANDROID_PLATFORM=android-28 \
+            -DCMAKE_BUILD_TYPE=Release \
+            -DHAKUX_LTO=OFF \
+            -DNC_DEPS="$NC_DEPS"
+
+      - name: Build native core
+        run: ninja -C build/native/core --parallel 2 hakuxcore
+
+      - name: Copy native libraries into the Android app
+        run: bash tools/native/app-libs.sh build/native/core
+
+      - name: Build debug APK
+        working-directory: android
+        run: ./gradlew --no-daemon assembleDebug
+
+      - name: Upload APK
+        uses: actions/upload-artifact@v4
+        with:
+          name: hakuX-fmv-profiling-debug
+          path: android/app/build/outputs/apk/debug/*.apk
+          if-no-files-found: error
+          retention-days: 14
