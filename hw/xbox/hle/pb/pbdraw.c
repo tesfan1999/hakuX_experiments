@@ -1761,7 +1761,7 @@ void hle_pbd_overlay(bool show)
         const int64_t fmv_upload_begin = fmv_prof ? hle_now_ns() : 0;
         off = iw && ih ? hle_draw_overlay_upload(h5, &w, &h) : HLE_ARENA_FULL;
         const int64_t fmv_upload_ns = fmv_prof ? hle_now_ns() - fmv_upload_begin : 0;
-        if (fmv_prof && fmv_samples++ < 600) {
+        if (fmv_prof && fmv_samples++ < 5000) {
             hle_log("hakuX-fmv-prof",
                     "sample=%u input=%ux%u output=%ux%u pitch=%u wait=%.3fms upload=%.3fms",
                     fmv_samples, iw, ih, w, h, pitch,
