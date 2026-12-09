@@ -102,7 +102,7 @@ jobs:
             -DNC_DEPS="$NC_DEPS"
 
       - name: Build native core
-        run: ninja -C build/native/core --parallel 2 hakuxcore
+        run: ninja -C build/native/core -j 2 hakuxcore
 
       - name: Copy native libraries into the Android app
         run: bash tools/native/app-libs.sh build/native/core
