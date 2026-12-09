@@ -82,9 +82,9 @@ jobs:
           git -C "$DEPS/adrenotools" submodule update --init --recursive
           git -C "$DEPS/adrenotools" apply "$GITHUB_WORKSPACE/tools/native/adrenotools-kgsl-context-priority.patch"
 
-          git clone https://github.com/xemu-project/nv2a_vsh_cpu.git \
+          git clone --depth 1 --branch fix/apply_operation-default-case \
+            https://github.com/xemu-project/nv2a_vsh_cpu.git \
             "$DEPS/root/subprojects/nv2a_vsh_cpu"
-          git -C "$DEPS/root/subprojects/nv2a_vsh_cpu" checkout 561fe80da57a881f89000256b459440c0178a7ce
 
           git clone https://gitlab.freedesktop.org/slirp/libslirp.git "$DEPS/libslirp"
           git -C "$DEPS/libslirp" checkout 26be815b
