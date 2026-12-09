@@ -484,7 +484,7 @@ uint32_t hle_draw_overlay_upload(const uint32_t h5[5], uint32_t *w, uint32_t *h)
         const int64_t fmv_convert_begin = fmv_prof ? hle_now_ns() : 0;
         yuv_convert(src, pitch, d.w, d.h, d.fmt == HLE_XFMT_UYVY, dst);
         const int64_t fmv_convert_ns = fmv_prof ? hle_now_ns() - fmv_convert_begin : 0;
-        if (fmv_prof && fmv_samples++ < 600) {
+        if (fmv_prof && fmv_samples++ < 5000) {
             hle_log("hakuX-fmv-prof", "convert sample=%u format=%s size=%ux%u pitch=%u cpu_yuv=%.3fms",
                     fmv_samples, d.fmt == HLE_XFMT_UYVY ? "UYVY" : "YUY2", d.w, d.h, pitch,
                     (double)fmv_convert_ns / 1e6);
