@@ -26,6 +26,18 @@ static bool g_shown;
 /* Frame rate from the HLE GPU's presented frames. */
 static uint64_t g_win_presented, g_win_start_ns, g_last_present_ns, g_seen_presented;
 static float g_fps, g_avg_ms, g_last_ms;
+static bool g_fmvprof;
+
+static void fmvprof_poll(void)
+{
+    static unsigned n;
+    if (n++ % 64) {
+        return;
+    }
+    char v[PROP_VALUE_MAX] = "";
+    hle_prop_get("debug.hakux.fmvprof", v);
+    g_fmvprof = v[0] == '1';
+}
 
 /* debug.hakux.present, for comparisons on the device (read every 64
  * refreshes): "fxaa" / "nofxaa", "sgsr" / "bilinear" (the upscaling),
@@ -72,6 +84,7 @@ static uint64_t now_ns(void)
 
 static void count_frames(void)
 {
+    fmvprof_poll();
     const uint64_t now = now_ns();
     const uint64_t presented = hle_disp_stats().presented;
     if (!g_win_start_ns) {
@@ -93,6 +106,14 @@ static void count_frames(void)
         g_avg_ms = n ? ms / (float)n : 0.0f;
         g_win_start_ns = now;
         g_win_presented = presented;
+        if (g_fmvprof) {
+            const HleDispStats st = hle_disp_stats();
+            nc_log("hakuX-fmv-prof",
+                   "display fps=%.1f avg=%.2fms last=%.2fms written=%llu presented=%llu dropped=%llu write_waits=%llu",
+                   g_fps, g_avg_ms, g_last_ms,
+                   (unsigned long long)st.written, (unsigned long long)st.presented,
+                   (unsigned long long)st.dropped, (unsigned long long)st.write_waits);
+        }
     }
 }
 
