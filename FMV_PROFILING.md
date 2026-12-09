@@ -24,14 +24,15 @@ adb logcat -v threadtime -s hakuX-fmv-prof
 ```
 
 Start the same prerendered cutscene in KOTOR or the Mafia 1 Xbox port and let
-it play for 10-20 seconds. The profiler emits up to 600 samples, each with:
+it play for 10-20 seconds. The profiler emits up to 600 samples per path, each with:
 
 - `wait`: time spent in `coh_pend_wait` waiting for pending GPU copies to
   land in guest memory.
 - `upload`: total time spent in `hle_draw_overlay_upload`.
-- `cpu_yuv`: time spent in the scalar BT.601 YUY2/UYVY-to-RGBA conversion
-  inside that upload. The difference between `upload` and `cpu_yuv` is the
-  remaining descriptor, arena allocation and wrapper work.
+- `cpu_yuv` in `convert` samples: time spent in the scalar BT.601 YUY2/UYVY-to-RGBA
+  conversion for the overlay path.
+- `texture-convert` samples: the same CPU conversion when a title uploads movie
+  frames as YUV textures rather than using the NV2A overlay.
 - input/output dimensions and source pitch.
 
 Stop the log capture with Ctrl+C, then disable the property:
@@ -42,11 +43,14 @@ adb shell setprop debug.hakux.fmvprof 0
 
 ## Interpreting results
 
-- Consistently high `wait` with low `upload`: investigate the coherence
-  dependency and whether the wait is necessary for every frame.
-- Low `wait` with high `cpu_yuv`: optimize the CPU YUV converter first.
-- High `upload` but low `cpu_yuv`: inspect arena allocation, memory copies,
-  and the Vulkan upload path.
+- Consistently high `wait` with low `upload`: investigate the overlay
+  coherence dependency and whether the wait is necessary for every frame.
+- High `cpu_yuv` in either `convert` or `texture-convert`: optimize the CPU
+  YUV converter first; both paths share the same scalar conversion routine.
+- High `upload` but low `cpu_yuv`: inspect overlay arena allocation, memory
+  copies, and the Vulkan upload path.
+- `texture-convert` samples without overlay samples: the title is likely using
+  the YUV texture path, not the NV2A overlay path.
 - Neither is high, or no samples appear: this overlay path is not the
   demonstrated bottleneck; next trace the movie's guest decoder and its
   presentation path instead. No samples may also mean the game does not use
