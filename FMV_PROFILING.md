@@ -28,8 +28,10 @@ it play for 10-20 seconds. The profiler emits up to 600 samples, each with:
 
 - `wait`: time spent in `coh_pend_wait` waiting for pending GPU copies to
   land in guest memory.
-- `upload`: time spent in `hle_draw_overlay_upload`, which prepares the
-  YUY2/UYVY overlay frame for the HLE GPU.
+- `upload`: total time spent in `hle_draw_overlay_upload`.
+- `cpu_yuv`: time spent in the scalar BT.601 YUY2/UYVY-to-RGBA conversion
+  inside that upload. The difference between `upload` and `cpu_yuv` is the
+  remaining descriptor, arena allocation and wrapper work.
 - input/output dimensions and source pitch.
 
 Stop the log capture with Ctrl+C, then disable the property:
@@ -42,8 +44,9 @@ adb shell setprop debug.hakux.fmvprof 0
 
 - Consistently high `wait` with low `upload`: investigate the coherence
   dependency and whether the wait is necessary for every frame.
-- Low `wait` with consistently high `upload`: inspect overlay conversion,
-  staging-buffer allocation/copying, and upload synchronization.
+- Low `wait` with high `cpu_yuv`: optimize the CPU YUV converter first.
+- High `upload` but low `cpu_yuv`: inspect arena allocation, memory copies,
+  and the Vulkan upload path.
 - Neither is high, or no samples appear: this overlay path is not the
   demonstrated bottleneck; next trace the movie's guest decoder and its
   presentation path instead. No samples may also mean the game does not use
