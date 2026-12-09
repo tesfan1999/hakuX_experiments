@@ -1745,13 +1745,15 @@ void hle_pbd_overlay(bool show)
          * Enable with debug.hakux.fmvprof=1 (Android setprop).
          */
         static unsigned fmv_samples;
-        static unsigned fmv_prop_poll;
         static bool fmv_prof;
+#ifdef __ANDROID__
+        static unsigned fmv_prop_poll;
         if ((fmv_prop_poll++ & 63u) == 0) {
             char fmv_prop[PROP_VALUE_MAX] = "";
             hle_prop_get("debug.hakux.fmvprof", fmv_prop);
             fmv_prof = fmv_prop[0] == '1';
         }
+#endif
         const int64_t fmv_wait_begin = fmv_prof ? hle_now_ns() : 0;
         coh_pend_wait((base + offset) & 0x0FFFFFFFu, MAX(pitch, 64u) * ih);
         const int64_t fmv_wait_ns = fmv_prof ? hle_now_ns() - fmv_wait_begin : 0;
