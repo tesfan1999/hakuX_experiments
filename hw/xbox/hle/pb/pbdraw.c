@@ -1738,8 +1738,29 @@ void hle_pbd_overlay(bool show)
                                  0x00010029u | code << 8,
                                  (MAX(iw, 1u) - 1) | (MAX(ih, 1u) - 1) << HLE_SIZE_HEIGHT_SHIFT |
                                      (MAX(pitch, 64u) / 64 - 1) << HLE_SIZE_PITCH_SHIFT };
-        coh_pend_wait((base + offset) & 0x0FFFFFFFu, MAX(pitch, 64u) * ih);   /* a copy queued into it lands first */
+        /*
+         * FMV diagnostics: separate the guest-memory coherence wait from the
+         * YUY2/UYVY overlay upload. This is deliberately observational; do not
+         * relax the wait until measurements prove it is the bottleneck.
+         * Enable with debug.hakux.fmvprof=1 (Android setprop).
+         */
+        static unsigned fmv_samples;
+        char fmv_prop[PROP_VALUE_MAX] = "";
+        hle_prop_get("debug.hakux.fmvprof", fmv_prop);
+        const bool fmv_prof = fmv_prop[0] == '1';
+        const int64_t fmv_wait_begin = fmv_prof ? hle_now_ns() : 0;
+        coh_pend_wait((base + offset) & 0x0FFFFFFFu, MAX(pitch, 64u) * ih);
+        const int64_t fmv_wait_ns = fmv_prof ? hle_now_ns() - fmv_wait_begin : 0;
+
+        const int64_t fmv_upload_begin = fmv_prof ? hle_now_ns() : 0;
         off = iw && ih ? hle_draw_overlay_upload(h5, &w, &h) : HLE_ARENA_FULL;
+        const int64_t fmv_upload_ns = fmv_prof ? hle_now_ns() - fmv_upload_begin : 0;
+        if (fmv_prof && fmv_samples++ < 600) {
+            hle_log("hakuX-fmv-prof",
+                    "sample=%u input=%ux%u output=%ux%u pitch=%u wait=%.3fms upload=%.3fms",
+                    fmv_samples, iw, ih, w, h, pitch,
+                    (double)fmv_wait_ns / 1e6, (double)fmv_upload_ns / 1e6);
+        }
         src[0] = 0; src[1] = 0; src[2] = (int32_t)w; src[3] = (int32_t)h;
         dst[0] = (int32_t)(pout & 0xFFF);
         dst[1] = (int32_t)((pout >> 16) & 0xFFF);
