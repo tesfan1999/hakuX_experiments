@@ -45,14 +45,15 @@ jobs:
             "platform-tools" \
             "platforms;android-36" \
             "build-tools;36.1.0" \
-            "ndk;29.0.14206865" \
-            "cmake;3.31.6"
+            "ndk;29.0.14206865"
           echo "ANDROID_NDK=$ANDROID_HOME/ndk/29.0.14206865" >> "$GITHUB_ENV"
 
-      - name: Install Ninja
+      - name: Install CMake and Ninja
         run: |
           sudo apt-get update
-          sudo apt-get install -y ninja-build
+          sudo apt-get install -y cmake ninja-build
+          cmake --version
+          ninja --version
 
       - name: Fetch pinned native dependencies
         shell: bash
