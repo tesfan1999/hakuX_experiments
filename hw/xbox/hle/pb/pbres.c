@@ -452,9 +452,9 @@ uint32_t hle_draw_overlay_upload(const uint32_t h5[5], uint32_t *w, uint32_t *h)
         /* FMV diagnostics: isolate the CPU's per-frame YUY2/UYVY conversion
          * from arena allocation and the rest of the overlay upload. */
         static unsigned fmv_samples;
-        static unsigned fmv_prop_poll;
         static bool fmv_prof;
 #ifdef __ANDROID__
+        static unsigned fmv_prop_poll;
         if ((fmv_prop_poll++ & 63u) == 0) {
             char fmv_prop[PROP_VALUE_MAX] = "";
             hle_prop_get("debug.hakux.fmvprof", fmv_prop);
