@@ -215,7 +215,27 @@ static bool yuv_define(uint32_t id, const uint32_t h5[5], const HleResDesc *d)
     if (off == HLE_ARENA_FULL) {
         return false;
     }
+    /* FMV diagnostics: texture-based movie paths also convert YUV on the
+     * CPU; measure this separately from NV2A overlay uploads below. */
+    static unsigned fmv_tex_samples;
+    static bool fmv_tex_prof;
+#ifdef __ANDROID__
+    static unsigned fmv_tex_prop_poll;
+    if ((fmv_tex_prop_poll++ & 63u) == 0) {
+        char fmv_prop[PROP_VALUE_MAX] = "";
+        hle_prop_get("debug.hakux.fmvprof", fmv_prop);
+        fmv_tex_prof = fmv_prop[0] == '1';
+    }
+#endif
+    const int64_t fmv_tex_begin = fmv_tex_prof ? hle_now_ns() : 0;
     yuv_convert(src, pitch, d->w, d->h, d->fmt == HLE_XFMT_UYVY, dst);
+    const int64_t fmv_tex_ns = fmv_tex_prof ? hle_now_ns() - fmv_tex_begin : 0;
+    if (fmv_tex_prof && fmv_tex_samples++ < 600) {
+        hle_log("hakuX-fmv-prof",
+                "texture-convert sample=%u format=%s size=%ux%u pitch=%u cpu_yuv=%.3fms",
+                fmv_tex_samples, d->fmt == HLE_XFMT_UYVY ? "UYVY" : "YUY2", d->w, d->h, pitch,
+                (double)fmv_tex_ns / 1e6);
+    }
     static unsigned s_logged;
     if (s_logged++ < 4) {               /* movies: when their frames start converting */
         hle_log("hakuX-hle-front", "YUV texture %u: %ux%u %s converted (#%u of 4 logged)", id,
