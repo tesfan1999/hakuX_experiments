@@ -617,8 +617,11 @@ bool hle_probe_xmv_frame_fastpath(const HleCpu *c, NcFrame *f)
     if (!hle_pbd_xmv_decode_frame()) {
         return false;
     }
-    /* The CALL wasn't executed, so ESP already points beyond its arguments;
-     * continue at the original return site without pushing/popping anything. */
+    /* The caller pushed ESI before CALL. The original callee returns with
+     * RET 4 (there is no caller-side ADD ESP after this site), so emulate
+     * that argument cleanup even though the CALL's return address was never
+     * pushed. */
+    nc_frame_set_gpr(f, R_ESP, c->regs[R_ESP] + 4u);
     nc_frame_set_eip(f, KOTOR_XMV_FRAME_RET);
     static bool logged;
     if (!logged) {
