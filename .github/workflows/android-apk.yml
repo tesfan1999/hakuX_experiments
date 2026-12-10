@@ -91,6 +91,16 @@ jobs:
 
           echo "NC_DEPS=$DEPS" >> "$GITHUB_ENV"
 
+      # Experimental KOTOR XMV branch: build only FFmpeg's XMV demuxer and
+      # WMV2 decoder when the selected source_ref includes the build script.
+      - name: Build minimal FFmpeg XMV/WMV2 decoder
+        run: |
+          if [ -f tools/native/build-ffmpeg-android.sh ]; then
+            bash tools/native/build-ffmpeg-android.sh "$NC_DEPS"
+          else
+            echo "No FFmpeg XMV decoder requested by this source_ref"
+          fi
+
       - name: Configure native core
         run: |
           cmake -S native -B build/native/core -G Ninja \
