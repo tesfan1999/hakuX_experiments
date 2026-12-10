@@ -48,7 +48,7 @@ if [ -n "${NC_DEPS:-}" ] && [ -d "$NC_DEPS/ffmpeg-install/lib" ]; then
       echo "app-libs.sh: missing FFmpeg library $input" >&2
       exit 1
     fi
-    soname=$("$readelf" -d "$input" | sed -n 's/.*SONAME.*\\[\\(.*\\)\\].*/\\1/p' | head -n 1)
+    soname=$("$readelf" -d "$input" | sed -n 's/.*SONAME.*\[\(.*\)\].*/\1/p' | head -n 1)
     if [ -z "$soname" ]; then
       echo "app-libs.sh: no SONAME in $input" >&2
       exit 1
