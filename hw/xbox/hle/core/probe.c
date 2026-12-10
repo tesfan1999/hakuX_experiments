@@ -16,6 +16,8 @@
  * accepted when the executable bytes match this revision. */
 #define KOTOR_XMV_VLC_ENTRY 0x00365d95u
 
+static bool in_code(uint32_t va);
+
 
 static struct {
     uint32_t va, first;
@@ -119,9 +121,13 @@ static bool xmv_vlc_fastpath(const HleCpu *c, NcFrame *f)
     const uint32_t state_va = c->regs[R_ECX];
     uint32_t return_pc = 0;
     XmvBitReader state;
-    if (hle_va_rw(state_va, &state, sizeof(state), false) ||
+    /* Keep the state update within one guest page so a failed write cannot
+     * partially cross into an unmapped page. The return target must be XBE
+     * code before we emulate RET. */
+    if ((state_va & (HLE_PAGE_SIZE - 1u)) > HLE_PAGE_SIZE - sizeof(state) ||
+        hle_va_rw(state_va, &state, sizeof(state), false) ||
         hle_va_rw(c->regs[R_ESP], &return_pc, sizeof(return_pc), false) ||
-        !return_pc) {
+        !return_pc || !in_code(return_pc)) {
         return false;
     }
 
