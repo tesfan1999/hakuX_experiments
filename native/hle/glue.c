@@ -13,6 +13,7 @@
 #include "hw/xbox/hle/base.h"
 #include "hw/xbox/hle/hle.h"
 #include "hw/xbox/hle/core/probe.h"
+#include "hw/xbox/hle/core/xmv_ffmpeg.h"
 #include "hw/xbox/hle/vk/pipeasync.h"
 #include "hw/xbox/hle/mem/guestmem.h"
 #include "hw/xbox/hle/hitch.h"
@@ -265,6 +266,27 @@ void nc_hle_hook(NcKernel *k, NcFrame *f)
         hle_probe_hit(env);
     }
     nc_frame_bypass_hook(f); /* the title's code at eip runs */
+}
+
+/* Native XMV is opt-in by title identity, but automatic for KOTOR movies.
+ * If anything fails to open, the guest decoder remains the fallback. */
+void nc_hle_xmv_open(const char *path, uint8_t *owned_data, size_t size)
+{
+    if (!owned_data) {
+        return;
+    }
+    if (!g_active || g_hle.title.xbe.title_id != 0x4c410003u) {
+        free(owned_data);
+        return;
+    }
+    const int ret = hle_xmv_ffmpeg_player_open(path, owned_data, size);
+    if (ret < 0) {
+        hle_log("hakuX-hle-xmv", "FFmpeg player open failed for %s (%d); using guest decoder",
+                path ? path : "?", ret);
+    } else {
+        hle_log("hakuX-hle-xmv", "FFmpeg player armed for %s (%zu bytes); guest audio path retained",
+                path, size);
+    }
 }
 
 void nc_hle_after_sysop(NcKernel *k)
