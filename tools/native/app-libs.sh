@@ -36,4 +36,24 @@ for h in main_hook file_redirect_hook gsl_alloc_hook kgsl_context_hook hook_impl
     "$strip" -o "$out/lib$h.so" "$build/adrenotools/src/hook/lib$h.so"
   fi
 done
+
+# FFmpeg is built as three small shared libraries so its LGPL components
+# remain separately replaceable. Package each library under its SONAME,
+# which is the exact name recorded in libhakuxcore.so's DT_NEEDED entries.
+if [ -n "${NC_DEPS:-}" ] && [ -d "$NC_DEPS/ffmpeg-install/lib" ]; then
+  readelf="$ndk/toolchains/llvm/prebuilt/linux-x86_64/bin/llvm-readelf"
+  for lib in avutil avcodec avformat; do
+    input="$NC_DEPS/ffmpeg-install/lib/lib$lib.so"
+    if [ ! -f "$input" ]; then
+      echo "app-libs.sh: missing FFmpeg library $input" >&2
+      exit 1
+    fi
+    soname=$("$readelf" -d "$input" | sed -n 's/.*SONAME.*\\[\\(.*\\)\\].*/\\1/p' | head -n 1)
+    if [ -z "$soname" ]; then
+      echo "app-libs.sh: no SONAME in $input" >&2
+      exit 1
+    fi
+    "$strip" -o "$out/$soname" "$input"
+  done
+fi
 ls -la "$out"
