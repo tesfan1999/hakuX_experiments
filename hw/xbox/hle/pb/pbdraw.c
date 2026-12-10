@@ -1761,10 +1761,10 @@ void hle_pbd_overlay(bool show)
         /* The KOTOR native decoder writes its latest YUY2 frame outside
          * guest RAM. Prefer it when present; otherwise retain the ordinary
          * guest surface path and its coherence barrier. */
+        static uint8_t xmv_frame[640u * 480u * 2u];
         uint32_t xmv_w = 0, xmv_h = 0, xmv_pitch = 0;
         bool native_frame = false;
 #ifdef __ANDROID__
-        static uint8_t xmv_frame[640u * 480u * 2u];
         native_frame = hle_xmv_ffmpeg_player_copy_latest(xmv_frame, sizeof(xmv_frame),
                                                           &xmv_w, &xmv_h, &xmv_pitch);
 #endif
