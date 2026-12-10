@@ -56,6 +56,8 @@ unsigned hle_host_code_flushes(void);
 /* Guest memory by VA, never faulting: 0, or -1 if a page is unmapped
  * (nothing copied past it). A write counts as a guest write. */
 int hle_va_rw(uint32_t va, void *buf, size_t len, bool write);
+/* Direct host view of a mapped guest RAM page (page-aligned VA), or NULL. */
+uint8_t *hle_va_page_ptr(uint32_t page_va);
 /* Host stores by guest VA are guest writes for write tracking: call before
  * writing [va, va + len). */
 void hle_va_store(uint32_t va, uint32_t len);
