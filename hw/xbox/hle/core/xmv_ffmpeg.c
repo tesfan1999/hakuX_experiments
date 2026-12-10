@@ -498,7 +498,7 @@ bool hle_xmv_ffmpeg_player_is_open(const char *path, size_t size)
         return false;
     }
     pthread_mutex_lock(&g_xmv_player_mutex);
-    const bool open = g_xmv_player && !g_xmv_player_failed &&
+    const bool open = g_xmv_player && !g_xmv_player_eof && !g_xmv_player_failed &&
                       g_xmv_player_size == size && !strcmp(g_xmv_player_path, path);
     pthread_mutex_unlock(&g_xmv_player_mutex);
     return open;
@@ -512,7 +512,7 @@ int hle_xmv_ffmpeg_player_open(const char *path, uint8_t *owned_data, size_t siz
     }
 
     pthread_mutex_lock(&g_xmv_player_mutex);
-    const bool duplicate = g_xmv_player && !g_xmv_player_failed &&
+    const bool duplicate = g_xmv_player && !g_xmv_player_eof && !g_xmv_player_failed &&
                            g_xmv_player_size == size && !strcmp(g_xmv_player_path, path);
     pthread_mutex_unlock(&g_xmv_player_mutex);
     if (duplicate) {
