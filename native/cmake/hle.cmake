@@ -96,6 +96,7 @@ set(NC_FFMPEG "${NC_DEPS}/ffmpeg-install")
 foreach(_ffmpeg_file
     "${NC_FFMPEG}/include/libavformat/avformat.h"
     "${NC_FFMPEG}/include/libavcodec/avcodec.h"
+    "${NC_FFMPEG}/include/libavutil/avutil.h"
     "${NC_FFMPEG}/lib/libavformat.so"
     "${NC_FFMPEG}/lib/libavcodec.so"
     "${NC_FFMPEG}/lib/libavutil.so")
