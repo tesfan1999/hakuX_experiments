@@ -104,6 +104,22 @@ static uint32_t va_to_pa(uint32_t va)
     return g_vm ? nc_vm_phys(g_vm, va) : UINT32_MAX;
 }
 
+/* The native VLC reader can touch several words in the same guest page.
+ * Resolve a page once, then let the caller perform its immediate read from
+ * the host's unprotected physical-RAM view. Do not retain this pointer across
+ * guest execution or memory-management calls. */
+const uint8_t *hle_va_read_page(uint32_t va)
+{
+    if (!g_vm || va >= 0xFD000000u || (va & (NC_PAGE - 1u))) {
+        return NULL;
+    }
+    const uint32_t pa = va_to_pa(va);
+    if (pa == UINT32_MAX || pa >= g_vm->ram_size || NC_PAGE > g_vm->ram_size - pa) {
+        return NULL;
+    }
+    return g_vm->phys + pa;
+}
+
 int hle_va_rw(uint32_t va, void *buf, size_t len, bool write)
 {
     uint8_t *b = buf;
