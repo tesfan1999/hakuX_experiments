@@ -236,7 +236,7 @@ static bool xmv_vlc_fastpath(const HleCpu *c, NcFrame *f)
         /* A zero low nibble selects a deeper table. The fetched word is also
          * the next iteration's root entry, so keep it instead of reloading. */
         table += result << 1;
-        if (!xmv_read_u16(table, &root_entry)) {
+        if (!xmv_read_u16(&read_cache, table, &root_entry)) {
             return false;
         }
         bits_left -= (uint32_t)root_entry >> 4;
@@ -247,7 +247,7 @@ static bool xmv_vlc_fastpath(const HleCpu *c, NcFrame *f)
     }
 
     if ((int32_t)bits_left <= 0) {
-        if (!xmv_read_u32(cursor, &bit_buffer)) {
+        if (!xmv_read_u32(&read_cache, cursor, &bit_buffer)) {
             return false;
         }
         cursor += 4;
