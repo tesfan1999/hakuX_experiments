@@ -14,6 +14,7 @@
 #include "native/kernel/kernel.h"
 #include "native/core/irq.h"
 #include "native/core/xdvdfs.h"
+#include "hw/xbox/hle/core/xmv_ffmpeg.h"
 
 #include <ctype.h>
 #include <dirent.h>
@@ -1017,6 +1018,71 @@ static bool resolve_name(NcKernel *k, uint32_t root, char *name, size_t cap)
     return true;
 }
 
+/* A title's XMV movie is immutable while open. Keep one contiguous copy
+ * for FFmpeg's seekable XMV demuxer; the original file handle and audio reads
+ * continue through the ordinary Xbox I/O path. */
+static bool xmv_path(const char *path)
+{
+    const char *ext = strrchr(path, '.');
+    return ext && strcasecmp(ext, ".xmv") == 0;
+}
+
+static void xmv_player_open_file(NcKernel *k, const NcFile *nf)
+{
+    if (!nf || nf->is_dir || !xmv_path(nf->path)) {
+        return;
+    }
+
+    uint64_t file_bytes = 0;
+    struct stat st;
+    if (nf->kind == F_DISC) {
+        file_bytes = nf->disc.size;
+    } else if (nf->kind == F_HOST && nf->fd >= 0 && fstat(nf->fd, &st) == 0) {
+        file_bytes = (uint64_t)st.st_size;
+    }
+    /* KOTOR's movies are small. Refuse suspicious sizes instead of letting
+     * a malformed image force an unbounded allocation at file-open time. */
+    if (!file_bytes || file_bytes > (64u << 20)) {
+        return;
+    }
+
+    uint8_t *data = malloc((size_t)file_bytes);
+    if (!data) {
+        nc_log("hakuX-native-io", "XMV %s: native buffer allocation failed (%llu bytes)",
+               nf->path, (unsigned long long)file_bytes);
+        return;
+    }
+
+    bool ok = false;
+    if (nf->kind == F_DISC) {
+        ok = k->disc && nc_disc_read_file(k->disc, &nf->disc, 0, data, (size_t)file_bytes);
+    } else if (nf->kind == F_HOST) {
+        size_t done = 0;
+        while (done < (size_t)file_bytes) {
+            const ssize_t n = pread(nf->fd, data + done, (size_t)file_bytes - done, (off_t)done);
+            if (n <= 0) {
+                break;
+            }
+            done += (size_t)n;
+        }
+        ok = done == (size_t)file_bytes;
+    }
+    if (!ok) {
+        free(data);
+        nc_log("hakuX-native-io", "XMV %s: could not read complete movie for native decode", nf->path);
+        return;
+    }
+
+    const int ret = hle_xmv_ffmpeg_player_open(nf->path, data, (size_t)file_bytes);
+    if (ret < 0) {
+        nc_log("hakuX-native-io", "XMV %s: FFmpeg open failed (%d); guest decoder retained",
+               nf->path, ret);
+    } else {
+        nc_log("hakuX-native-io", "XMV %s: native WMV2 decoder ready (%llu bytes)",
+               nf->path, (unsigned long long)file_bytes);
+    }
+}
+
 /* Opens (and creates) a file for NtCreateFile/NtOpenFile. Returns the status;
  * *info receives the IoStatusBlock information. */
 /* An open whose FILE_DIRECTORY_FILE / FILE_NON_DIRECTORY_FILE doesn't fit
@@ -1193,6 +1259,7 @@ static uint32_t do_open(NcKernel *k, uint32_t access, uint32_t attrs, uint32_t d
         snprintf(nf->host, sizeof(nf->host), "%s", host);
     }
     snprintf(nf->path, sizeof(nf->path), "%s", path);
+    xmv_player_open_file(k, nf);
     nf->async = !(options & FILE_SYNCHRONOUS_IO);
     nf->no_buffering = (options & FILE_NO_INTERMEDIATE_BUFFERING) != 0;
     nf->can_write = (access & ACCESS_WRITES) != 0;
