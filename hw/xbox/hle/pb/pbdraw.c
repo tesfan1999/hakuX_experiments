@@ -15,6 +15,7 @@
 #include "hw/xbox/hle/vk/guest_ram.h"
 #include "hw/xbox/hle/vk/quirks.h"
 #include "hw/xbox/hle/pb/pbres.h"
+#include "hw/xbox/hle/core/xmv_ffmpeg.h"
 #include "hw/xbox/hle/tex/xdk.h"
 #include "hw/xbox/hle/tex/xdk_res.h"
 #include "hw/xbox/hle/tex/xg_swizzle.h"
@@ -1754,12 +1755,30 @@ void hle_pbd_overlay(bool show)
             fmv_prof = fmv_prop[0] == '1';
         }
 #endif
+        /* The KOTOR native decoder writes its latest YUY2 frame outside
+         * guest RAM. Prefer it when present; otherwise retain the ordinary
+         * guest surface path and its coherence barrier. */
+        static uint8_t xmv_frame[640u * 480u * 2u];
+        uint32_t xmv_w = 0, xmv_h = 0, xmv_pitch = 0;
+        const bool native_frame =
+            hle_xmv_ffmpeg_player_copy_latest(xmv_frame, sizeof(xmv_frame),
+                                               &xmv_w, &xmv_h, &xmv_pitch);
         const int64_t fmv_wait_begin = fmv_prof ? hle_now_ns() : 0;
-        coh_pend_wait((base + offset) & 0x0FFFFFFFu, MAX(pitch, 64u) * ih);
+        if (!native_frame) {
+            coh_pend_wait((base + offset) & 0x0FFFFFFFu, MAX(pitch, 64u) * ih);
+        }
         const int64_t fmv_wait_ns = fmv_prof ? hle_now_ns() - fmv_wait_begin : 0;
 
         const int64_t fmv_upload_begin = fmv_prof ? hle_now_ns() : 0;
-        off = iw && ih ? hle_draw_overlay_upload(h5, &w, &h) : HLE_ARENA_FULL;
+        if (native_frame) {
+            const uint32_t frame_w = MIN(iw, xmv_w);
+            const uint32_t frame_h = MIN(ih, xmv_h);
+            off = frame_w && frame_h
+                      ? hle_draw_overlay_upload_yuy2(xmv_frame, xmv_pitch, frame_w, frame_h, &w, &h)
+                      : HLE_ARENA_FULL;
+        } else {
+            off = iw && ih ? hle_draw_overlay_upload(h5, &w, &h) : HLE_ARENA_FULL;
+        }
         const int64_t fmv_upload_ns = fmv_prof ? hle_now_ns() - fmv_upload_begin : 0;
         if (fmv_prof && fmv_samples++ < 5000) {
             hle_log("hakuX-fmv-prof",
