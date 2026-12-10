@@ -1,15 +1,14 @@
 /*
  * hakuX HLE — native XMV demux and WMV2 decode (FFmpeg).
  *
- * This module is deliberately independent of the guest decoder and display
- * scheduler. It accepts a complete in-memory XMV file and returns one packed
- * YUY2 frame at a time. The title-specific source and presentation hooks can
- * be connected once their guest-side contracts have been identified.
+ * The kernel's ordinary file-open path supplies a complete in-memory XMV.
+ * KOTOR's guarded LA-003 video-packet hook advances this decoder once per
+ * video frame, then the HLE overlay consumes the packed YUY2 output. The
+ * guest keeps XMV packet timing, file reads and audio decoding.
  *
  * FFmpeg components required: libavformat (xmv demuxer), libavcodec (wmv2
- * decoder), and libavutil. No filesystem, network protocol, audio decoder,
- * parser or scaler is needed: XMV packets are already frame-delimited and the
- * existing HLE path consumes YUY2.
+ * decoder), and libavutil. No filesystem or network protocol is needed:
+ * FFmpeg reads the immutable in-memory copy through custom AVIO.
  */
 #include "hw/xbox/hle/core/xmv_ffmpeg.h"
 
@@ -398,6 +397,18 @@ void hle_xmv_ffmpeg_player_close(void)
     g_xmv_player_frames = 0;
     g_xmv_player_eof = false;
     pthread_mutex_unlock(&g_xmv_player_mutex);
+}
+
+bool hle_xmv_ffmpeg_player_is_open(const char *path, size_t size)
+{
+    if (!path || !path[0]) {
+        return false;
+    }
+    pthread_mutex_lock(&g_xmv_player_mutex);
+    const bool open = g_xmv_player && !g_xmv_player_eof && !g_xmv_player_failed &&
+                      g_xmv_player_size == size && !strcmp(g_xmv_player_path, path);
+    pthread_mutex_unlock(&g_xmv_player_mutex);
+    return open;
 }
 
 int hle_xmv_ffmpeg_player_open(const char *path, uint8_t *owned_data, size_t size)
