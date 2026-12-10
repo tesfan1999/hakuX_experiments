@@ -161,7 +161,7 @@ static bool xmv_vlc_fastpath(const HleCpu *c, NcFrame *f)
         uint32_t value;
         if (signed_bl < (int32_t)root_bits) {
             uint16_t following = 0;
-            if (!xmv_read_u16(&read_cache, cursor + 2, &following)) {
+            if (!xmv_read_u16(cursor + 2, &following)) {
                 return false;
             }
             value = (bit_buffer << 16) | following;
@@ -177,7 +177,7 @@ static bool xmv_vlc_fastpath(const HleCpu *c, NcFrame *f)
         table += (index + 1u) << 1;
 
         uint16_t entry = 0;
-        if (!xmv_read_u16(&read_cache, table, &entry)) {
+        if (!xmv_read_u16(table, &entry)) {
             return false;
         }
         result = (uint32_t)entry >> 4;
@@ -191,7 +191,7 @@ static bool xmv_vlc_fastpath(const HleCpu *c, NcFrame *f)
         /* A zero low nibble selects a deeper table. The fetched word is also
          * the next iteration's root entry, so keep it instead of reloading. */
         table += result << 1;
-        if (!xmv_read_u16(&read_cache, table, &root_entry)) {
+        if (!xmv_read_u16(table, &root_entry)) {
             return false;
         }
         bits_left -= (uint32_t)root_entry >> 4;
@@ -202,7 +202,7 @@ static bool xmv_vlc_fastpath(const HleCpu *c, NcFrame *f)
     }
 
     if ((int32_t)bits_left <= 0) {
-        if (!xmv_read_u32(&read_cache, cursor, &bit_buffer)) {
+        if (!xmv_read_u32(cursor, &bit_buffer)) {
             return false;
         }
         cursor += 4;
