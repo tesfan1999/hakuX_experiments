@@ -110,12 +110,13 @@ void hle_hitch_gpu_done(void);
 /* overlay text (lines separated by '\n'); false = nothing to show */
 bool hle_hitch_overlay(char *buf, size_t n);
 
-/* The vCPU's PC for the samplers (stalls here, the perf capture in hle.c),
- * from a front end whose vCPU state is not first_cpu's env (the native core:
- * env only changes at hooks and kernel calls). True with *pc the guest EIP,
- * or HLE_PC_HOST | (host offset >> 4) while the vCPU runs host code, with
- * HLE_PC_SYSOP in a kernel call or hook (else FEX: the JIT compiler, the
- * dispatcher); false when no sample came. NULL: env. */
+/* The vCPU's PC and Xbox thread ID for the samplers (stalls here, the
+ * perf capture in hle.c), from a front end whose vCPU state is not
+ * first_cpu's env (the native core: env only changes at hooks and kernel
+ * calls). True with *pc the guest EIP, or HLE_PC_HOST | (host offset >> 4)
+ * while the vCPU runs host code, with HLE_PC_SYSOP in a kernel call or hook
+ * (else FEX: the JIT compiler, the dispatcher); *thread_id is the active
+ * Xbox thread ID. False when no sample came. NULL: env. */
 #define HLE_PC_HOST 0xF0000000u
 #define HLE_PC_SYSOP 0x08000000u    /* host code of a kernel call or hook (else FEX) */
 #define HLE_PC_IDLE 0xFFFFFFFFu     /* the vCPU waits for an interrupt (halted) */

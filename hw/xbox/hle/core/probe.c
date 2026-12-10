@@ -50,8 +50,19 @@ static bool xmv_trace_enabled(void)
 
 static bool xmv_trace_site(uint32_t va)
 {
-    return g_hle.title.xbe.title_id == 0x4c410003u && xmv_trace_enabled() &&
-           (va == KOTOR_XMV_SOURCE_CALL || va == KOTOR_XMV_SOURCE_RET);
+    if (va != KOTOR_XMV_SOURCE_CALL && va != KOTOR_XMV_SOURCE_RET) {
+        return false;
+    }
+    if (g_hle.title.xbe.title_id != 0x4c410003u || !xmv_trace_enabled()) {
+        return false;
+    }
+    /* Refuse to hook a different LA-003 revision at these hard-coded VAs. */
+    static const uint8_t call_bytes[] = {0xFF, 0x56, 0x1C}; /* call [esi+0x1c] */
+    static const uint8_t ret_bytes[] = {0x3B, 0xC3};       /* cmp eax, ebx */
+    uint8_t actual[sizeof(call_bytes)];
+    const uint8_t *expected = va == KOTOR_XMV_SOURCE_CALL ? call_bytes : ret_bytes;
+    const size_t n = va == KOTOR_XMV_SOURCE_CALL ? sizeof(call_bytes) : sizeof(ret_bytes);
+    return !hle_va_rw(va, actual, n, false) && !memcmp(actual, expected, n);
 }
 
 static uint64_t xmv_now_ns(void)
