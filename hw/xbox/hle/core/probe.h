@@ -14,6 +14,7 @@
 #include <stdint.h>
 
 struct HleCpu;
+struct NcFrame;
 
 /* The probes the environment asks for (title start): how many. */
 unsigned hle_probe_register(void);
@@ -21,5 +22,7 @@ unsigned hle_probe_register(void);
 bool hle_probe_at(uint32_t va);
 /* Execution reached a probe: the registers at it (eip the probe's VA). */
 void hle_probe_hit(const struct HleCpu *c);
+/* Run the guarded KOTOR XMV VLC helper replacement when enabled. */
+bool hle_probe_xmv_vlc_fastpath(const struct HleCpu *c, struct NcFrame *f);
 
 #endif
