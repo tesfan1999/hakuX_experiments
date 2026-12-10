@@ -495,6 +495,26 @@ uint32_t hle_draw_overlay_upload(const uint32_t h5[5], uint32_t *w, uint32_t *h)
     return off;
 }
 
+/* Native WMV2 output is already packed YUY2 and does not live in guest RAM.
+ * It uses the same colour conversion and upload arena as the guest overlay. */
+uint32_t hle_draw_overlay_upload_yuy2(const uint8_t *src, uint32_t pitch,
+                                       uint32_t w, uint32_t h,
+                                       uint32_t *out_w, uint32_t *out_h)
+{
+    if (!src || !out_w || !out_h || w < 2 || (w & 1u) || !h ||
+        pitch < w * 2u || (uint64_t)w * h * 4u > UINT32_MAX) {
+        return HLE_ARENA_FULL;
+    }
+    uint8_t *dst;
+    const uint32_t off = arena_alloc(w * h * 4u, 16, &dst);
+    if (off != HLE_ARENA_FULL) {
+        yuv_convert(src, pitch, w, h, false, dst);
+        *out_w = w;
+        *out_h = h;
+    }
+    return off;
+}
+
 /* ---- primitives ---------------------------------------------------------------- */
 
 enum {
