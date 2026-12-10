@@ -1,0 +1,360 @@
+/*
+ * hakuX HLE — native XMV demux and WMV2 decode (FFmpeg).
+ *
+ * This module is deliberately independent of the guest decoder and display
+ * scheduler. It accepts a complete in-memory XMV file and returns one packed
+ * YUY2 frame at a time. The title-specific source and presentation hooks can
+ * be connected once their guest-side contracts have been identified.
+ *
+ * FFmpeg components required: libavformat (xmv demuxer), libavcodec (wmv2
+ * decoder), and libavutil. No filesystem, network protocol, audio decoder,
+ * parser or scaler is needed: XMV packets are already frame-delimited and the
+ * existing HLE path consumes YUY2.
+ */
+#include "hw/xbox/hle/core/xmv_ffmpeg.h"
+
+#include <errno.h>
+#include <limits.h>
+#include <stdbool.h>
+#include <stdlib.h>
+#include <string.h>
+
+#include <libavcodec/avcodec.h>
+#include <libavformat/avformat.h>
+#include <libavutil/avutil.h>
+#include <libavutil/imgutils.h>
+#include <libavutil/mem.h>
+#include <libavutil/pixfmt.h>
+
+typedef struct XmvMemoryInput {
+    const uint8_t *data;
+    size_t size;
+    size_t pos;
+    bool eof;
+} XmvMemoryInput;
+
+struct HleXmvFfmpeg {
+    XmvMemoryInput input;
+    AVIOContext *io;
+    AVFormatContext *format;
+    AVCodecContext *codec;
+    AVPacket *packet;
+    AVFrame *frame;
+    int video_stream;
+    bool packet_pending;
+    bool demux_eof;
+    bool flush_sent;
+};
+
+static int xmv_memory_read(void *opaque, uint8_t *dst, int dst_size)
+{
+    XmvMemoryInput *in = opaque;
+    if (!in || !dst || dst_size <= 0) {
+        return AVERROR(EINVAL);
+    }
+    if (in->pos >= in->size) {
+        in->eof = true;
+        return AVERROR_EOF;
+    }
+
+    const size_t left = in->size - in->pos;
+    const size_t n = left < (size_t)dst_size ? left : (size_t)dst_size;
+    memcpy(dst, in->data + in->pos, n);
+    in->pos += n;
+    return (int)n;
+}
+
+static int64_t xmv_memory_seek(void *opaque, int64_t offset, int whence)
+{
+    XmvMemoryInput *in = opaque;
+    if (!in) {
+        return AVERROR(EINVAL);
+    }
+    if (whence & AVSEEK_SIZE) {
+        return in->size > INT64_MAX ? AVERROR(EOVERFLOW) : (int64_t)in->size;
+    }
+    whence &= ~AVSEEK_FORCE;
+
+    int64_t base;
+    switch (whence) {
+    case SEEK_SET:
+        base = 0;
+        break;
+    case SEEK_CUR:
+        base = in->pos > INT64_MAX ? INT64_MAX : (int64_t)in->pos;
+        break;
+    case SEEK_END:
+        base = in->size > INT64_MAX ? INT64_MAX : (int64_t)in->size;
+        break;
+    default:
+        return AVERROR(EINVAL);
+    }
+
+    if ((offset > 0 && base > INT64_MAX - offset) ||
+        (offset < 0 && base < INT64_MIN - offset)) {
+        return AVERROR(EINVAL);
+    }
+    const int64_t next = base + offset;
+    if (next < 0 || (uint64_t)next > in->size) {
+        return AVERROR(EINVAL);
+    }
+    in->pos = (size_t)next;
+    in->eof = false;
+    return next;
+}
+
+static void xmv_decoder_free(HleXmvFfmpeg *d)
+{
+    if (!d) {
+        return;
+    }
+    av_packet_free(&d->packet);
+    av_frame_free(&d->frame);
+    avcodec_free_context(&d->codec);
+    if (d->format) {
+        avformat_close_input(&d->format);
+    }
+    if (d->io) {
+        avio_context_free(&d->io);
+    }
+    free(d);
+}
+
+int hle_xmv_ffmpeg_open(const uint8_t *data, size_t size, HleXmvFfmpeg **out,
+                        HleXmvFfmpegInfo *info)
+{
+    if (!out) {
+        return AVERROR(EINVAL);
+    }
+    *out = NULL;
+    if (!data || size < 48 || size > INT64_MAX) {
+        return AVERROR(EINVAL);
+    }
+
+    HleXmvFfmpeg *d = calloc(1, sizeof(*d));
+    if (!d) {
+        return AVERROR(ENOMEM);
+    }
+    d->input.data = data;
+    d->input.size = size;
+    d->video_stream = -1;
+
+    const AVInputFormat *xmv = av_find_input_format("xmv");
+    if (!xmv) {
+        xmv_decoder_free(d);
+        return AVERROR_DEMUXER_NOT_FOUND;
+    }
+
+    const int io_buffer_size = 64 * 1024;
+    uint8_t *io_buffer = av_malloc(io_buffer_size);
+    if (!io_buffer) {
+        xmv_decoder_free(d);
+        return AVERROR(ENOMEM);
+    }
+    d->io = avio_alloc_context(io_buffer, io_buffer_size, 0, &d->input,
+                               xmv_memory_read, NULL, xmv_memory_seek);
+    if (!d->io) {
+        av_free(io_buffer);
+        xmv_decoder_free(d);
+        return AVERROR(ENOMEM);
+    }
+    d->io->seekable = AVIO_SEEKABLE_NORMAL;
+
+    d->format = avformat_alloc_context();
+    if (!d->format) {
+        xmv_decoder_free(d);
+        return AVERROR(ENOMEM);
+    }
+    d->format->pb = d->io;
+    d->format->flags |= AVFMT_FLAG_CUSTOM_IO;
+
+    int ret = avformat_open_input(&d->format, NULL, xmv, NULL);
+    if (ret < 0) {
+        xmv_decoder_free(d);
+        return ret;
+    }
+
+    d->packet = av_packet_alloc();
+    d->frame = av_frame_alloc();
+    if (!d->packet || !d->frame) {
+        xmv_decoder_free(d);
+        return AVERROR(ENOMEM);
+    }
+
+    /* The XMV demuxer creates its stream descriptions from the first packet
+     * header, so read and retain the first video packet before opening WMV2. */
+    for (;;) {
+        ret = av_read_frame(d->format, d->packet);
+        if (ret < 0) {
+            xmv_decoder_free(d);
+            return ret;
+        }
+        if (d->packet->stream_index >= 0 &&
+            (unsigned)d->packet->stream_index < d->format->nb_streams &&
+            d->format->streams[d->packet->stream_index]->codecpar->codec_type == AVMEDIA_TYPE_VIDEO) {
+            d->video_stream = d->packet->stream_index;
+            d->packet_pending = true;
+            break;
+        }
+        av_packet_unref(d->packet);
+    }
+
+    AVStream *stream = d->format->streams[d->video_stream];
+    const AVCodec *decoder = avcodec_find_decoder(stream->codecpar->codec_id);
+    if (!decoder || stream->codecpar->codec_id != AV_CODEC_ID_WMV2) {
+        xmv_decoder_free(d);
+        return AVERROR_DECODER_NOT_FOUND;
+    }
+
+    d->codec = avcodec_alloc_context3(decoder);
+    if (!d->codec) {
+        xmv_decoder_free(d);
+        return AVERROR(ENOMEM);
+    }
+    ret = avcodec_parameters_to_context(d->codec, stream->codecpar);
+    if (ret < 0) {
+        xmv_decoder_free(d);
+        return ret;
+    }
+    d->codec->pkt_timebase = stream->time_base;
+    d->codec->thread_count = 1;
+    ret = avcodec_open2(d->codec, decoder, NULL);
+    if (ret < 0) {
+        xmv_decoder_free(d);
+        return ret;
+    }
+
+    if (info) {
+        memset(info, 0, sizeof(*info));
+        info->width = (uint32_t)stream->codecpar->width;
+        info->height = (uint32_t)stream->codecpar->height;
+        AVRational rate = av_guess_frame_rate(d->format, stream, NULL);
+        if (rate.num > 0 && rate.den > 0) {
+            info->frame_rate_num = (uint32_t)rate.num;
+            info->frame_rate_den = (uint32_t)rate.den;
+        }
+        if (stream->duration != AV_NOPTS_VALUE) {
+            info->duration_ms = av_rescale_q(stream->duration, stream->time_base,
+                                             (AVRational){1, 1000});
+        }
+    }
+
+    *out = d;
+    return 0;
+}
+
+static int xmv_copy_yuv420p_to_yuy2(const AVFrame *frame, uint8_t *dst,
+                                    uint32_t pitch, size_t dst_size,
+                                    int64_t *pts_ms, AVRational time_base)
+{
+    const uint32_t w = (uint32_t)frame->width;
+    const uint32_t h = (uint32_t)frame->height;
+    if (!w || !h || (w & 1u) || pitch < w * 2u ||
+        (size_t)pitch > SIZE_MAX / h || dst_size < (size_t)pitch * h) {
+        return AVERROR(EINVAL);
+    }
+    if (frame->format != AV_PIX_FMT_YUV420P &&
+        frame->format != AV_PIX_FMT_YUVJ420P) {
+        return AVERROR(ENOSYS);
+    }
+    if (!frame->data[0] || !frame->data[1] || !frame->data[2]) {
+        return AVERROR_INVALIDDATA;
+    }
+
+    for (uint32_t y = 0; y < h; y++) {
+        const uint8_t *src_y = frame->data[0] + (ptrdiff_t)y * frame->linesize[0];
+        const uint8_t *src_u = frame->data[1] + (ptrdiff_t)(y >> 1) * frame->linesize[1];
+        const uint8_t *src_v = frame->data[2] + (ptrdiff_t)(y >> 1) * frame->linesize[2];
+        uint8_t *out = dst + (size_t)y * pitch;
+        for (uint32_t x = 0; x < w; x += 2) {
+            const uint32_t cx = x >> 1;
+            out[x * 2u + 0] = src_y[x + 0];
+            out[x * 2u + 1] = src_u[cx];
+            out[x * 2u + 2] = src_y[x + 1];
+            out[x * 2u + 3] = src_v[cx];
+        }
+    }
+
+    if (pts_ms) {
+        int64_t pts = frame->best_effort_timestamp;
+        if (pts == AV_NOPTS_VALUE) {
+            pts = frame->pts;
+        }
+        *pts_ms = pts == AV_NOPTS_VALUE
+                      ? AV_NOPTS_VALUE
+                      : av_rescale_q(pts, time_base, (AVRational){1, 1000});
+    }
+    return 0;
+}
+
+int hle_xmv_ffmpeg_next_yuy2(HleXmvFfmpeg *d, uint8_t *dst,
+                             size_t dst_size, uint32_t dst_pitch,
+                             int64_t *pts_ms)
+{
+    if (!d || !dst) {
+        return AVERROR(EINVAL);
+    }
+    AVStream *stream = d->format->streams[d->video_stream];
+
+    for (;;) {
+        int ret = avcodec_receive_frame(d->codec, d->frame);
+        if (ret == 0) {
+            ret = xmv_copy_yuv420p_to_yuy2(d->frame, dst, dst_pitch, dst_size,
+                                          pts_ms, stream->time_base);
+            av_frame_unref(d->frame);
+            return ret < 0 ? ret : 1;
+        }
+        if (ret == AVERROR_EOF) {
+            return 0;
+        }
+        if (ret != AVERROR(EAGAIN)) {
+            return ret;
+        }
+
+        if (d->demux_eof) {
+            if (!d->flush_sent) {
+                d->flush_sent = true;
+                ret = avcodec_send_packet(d->codec, NULL);
+                if (ret < 0 && ret != AVERROR_EOF) {
+                    return ret;
+                }
+                continue;
+            }
+            return 0;
+        }
+
+        if (!d->packet_pending) {
+            for (;;) {
+                ret = av_read_frame(d->format, d->packet);
+                if (ret >= 0) {
+                    if (d->packet->stream_index == d->video_stream) {
+                        d->packet_pending = true;
+                        break;
+                    }
+                    av_packet_unref(d->packet); /* game audio remains on its existing path */
+                    continue;
+                }
+                if (ret == AVERROR_EOF || (ret == AVERROR(EIO) && d->input.eof)) {
+                    d->demux_eof = true;
+                    break;
+                }
+                return ret;
+            }
+            if (d->demux_eof) {
+                continue;
+            }
+        }
+
+        ret = avcodec_send_packet(d->codec, d->packet);
+        av_packet_unref(d->packet);
+        d->packet_pending = false;
+        if (ret < 0 && ret != AVERROR(EAGAIN)) {
+            return ret;
+        }
+    }
+}
+
+void hle_xmv_ffmpeg_close(HleXmvFfmpeg *decoder)
+{
+    xmv_decoder_free(decoder);
+}
