@@ -78,3 +78,17 @@ time spent decoding from time spent waiting for source data.
 `debug.hakux.xmvtrace` must be enabled before the relevant XBE code is first
 translated, so restart the title after changing it. The callback trace is
 specific to the supplied KOTOR XBE build; the per-thread PC sampler is general.
+
+## KOTOR XMV native VLC fast path
+
+An experimental native replacement is available for the hot VLC bit-reader
+routine at guest VA `00365d95` in the supplied LA-003 XBE. To opt in, set
+`debug.hakux.xmvfastpath=1` **before launching the title**. It is restricted
+to title ID `4c410003` and checks the routine's instruction bytes before
+registering the hook. It updates the guest bit-reader state and resumes at the
+original return address. If any guest-memory read fails or the VLC table does
+not terminate within the guard limit, it falls back to the original translated
+routine without modifying the guest state.
+
+This is a title-specific experimental fast path, not enabled by default. The
+source change has not yet been built or tested on device.
