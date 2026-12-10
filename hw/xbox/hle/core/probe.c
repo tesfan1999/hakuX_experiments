@@ -8,6 +8,11 @@
 #include "native/cpu/cpu.h"
 
 #include <time.h>
+#ifdef __ANDROID__
+#include <errno.h>
+#include <fcntl.h>
+#include <unistd.h>
+#endif
 
 #define MAX_PROBES 8
 
@@ -236,6 +241,126 @@ static bool xmv_vlc_fastpath_site(uint32_t va)
 }
 #endif
 
+#ifdef __ANDROID__
+/* Optional raw capture of the XMV bytes returned by the title's source
+ * callback. The buffers are copied immediately because the guest alternates
+ * and reuses them. The debug APK's private files directory is readable with
+ * adb run-as; no storage permission or UI file picker is needed. */
+#define KOTOR_XMV_DUMP_PATH "/data/user/0/com.rfandango.haku_x.debug/files/kotor-live-capture.xmv"
+#define KOTOR_XMV_DUMP_LIMIT (96u * 1024u * 1024u)
+
+static bool xmv_dump_enabled(void)
+{
+    static unsigned polls;
+    static bool enabled;
+    if ((polls++ & 63u) == 0) {
+        char v[PROP_VALUE_MAX] = "";
+        hle_prop_get("debug.hakux.xmvdump", v);
+        enabled = !strcmp(v, "1");
+    }
+    return enabled;
+}
+
+static void xmv_capture_buffer(uint32_t context, uint32_t guest_ptr, uint32_t bytes)
+{
+    static int fd = -1;
+    static uint32_t capture_context;
+    static uint64_t captured;
+    static unsigned chunks;
+
+    if (!xmv_dump_enabled()) {
+        if (fd >= 0) {
+            close(fd);
+            fd = -1;
+            hle_log("hakuX-hle-xmv", "raw capture closed at %llu bytes",
+                    (unsigned long long)captured);
+        }
+        return;
+    }
+    if (!guest_ptr || !bytes || bytes > 1024u * 1024u) {
+        return;
+    }
+
+    uint8_t *copy = malloc(bytes);
+    if (!copy) {
+        hle_log("hakuX-hle-xmv", "raw capture: allocation failed for %u bytes", bytes);
+        return;
+    }
+    if (hle_va_rw(guest_ptr, copy, bytes, false)) {
+        free(copy);
+        hle_log("hakuX-hle-xmv", "raw capture: couldn't read guest buffer %08x (%u bytes)",
+                guest_ptr, bytes);
+        return;
+    }
+
+    /* XMV's file signature is at byte 12; its version, dimensions and video
+     * duration are the little-endian words at 16, 20, 24 and 28. */
+    if (bytes >= 36 && !memcmp(copy + 12, "xobX", 4)) {
+        if (fd >= 0) {
+            close(fd);
+            fd = -1;
+        }
+        fd = open(KOTOR_XMV_DUMP_PATH, O_WRONLY | O_CREAT | O_TRUNC | O_CLOEXEC, 0600);
+        captured = 0;
+        chunks = 0;
+        capture_context = context;
+        if (fd < 0) {
+            hle_log("hakuX-hle-xmv", "raw capture: open failed (%d) at %s", errno,
+                    KOTOR_XMV_DUMP_PATH);
+        } else {
+            uint32_t version, width, height, duration;
+            memcpy(&version, copy + 16, 4);
+            memcpy(&width, copy + 20, 4);
+            memcpy(&height, copy + 24, 4);
+            memcpy(&duration, copy + 28, 4);
+            hle_log("hakuX-hle-xmv", "raw capture started: ctx=%08x version=%u %ux%u duration=%ums path=%s",
+                    context, version, width, height, duration, KOTOR_XMV_DUMP_PATH);
+        }
+    }
+
+    if (fd >= 0 && context == capture_context && captured < KOTOR_XMV_DUMP_LIMIT) {
+        size_t left = (size_t)(KOTOR_XMV_DUMP_LIMIT - captured);
+        size_t todo = bytes < left ? bytes : left;
+        size_t done = 0;
+        while (done < todo) {
+            ssize_t n = write(fd, copy + done, todo - done);
+            if (n < 0 && errno == EINTR) {
+                continue;
+            }
+            if (n <= 0) {
+                hle_log("hakuX-hle-xmv", "raw capture: write failed (%d)", errno);
+                close(fd);
+                fd = -1;
+                break;
+            }
+            done += (size_t)n;
+        }
+        captured += done;
+        if (done) {
+            chunks++;
+            if (chunks <= 4 || (chunks & 15u) == 0) {
+                hle_log("hakuX-hle-xmv", "raw capture chunk=%u bytes=%zu total=%llu",
+                        chunks, done, (unsigned long long)captured);
+            }
+        }
+        if (captured >= KOTOR_XMV_DUMP_LIMIT && fd >= 0) {
+            close(fd);
+            fd = -1;
+            hle_log("hakuX-hle-xmv", "raw capture reached %u MiB limit",
+                    (unsigned)(KOTOR_XMV_DUMP_LIMIT / (1024u * 1024u)));
+        }
+    }
+    free(copy);
+}
+#else
+static void xmv_capture_buffer(uint32_t context, uint32_t guest_ptr, uint32_t bytes)
+{
+    (void)context;
+    (void)guest_ptr;
+    (void)bytes;
+}
+#endif
+
 static bool xmv_trace_enabled(void)
 {
 #ifdef __ANDROID__
@@ -353,6 +478,9 @@ static void xmv_trace_hit(const HleCpu *c)
     s->last_status = status;
     s->last_bytes = out_bytes;
     s->last_buffer = out_buffer;
+
+    /* Copy the returned bytes now, before the guest reuses its double buffer. */
+    xmv_capture_buffer(s->context, out_buffer, out_bytes);
 
     static unsigned preview_count;
     if (out_buffer && out_bytes >= 32 && preview_count < 12) {
