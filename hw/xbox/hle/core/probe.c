@@ -5,10 +5,17 @@
 #include "hw/xbox/hle/hle.h"
 #include "hw/xbox/hle/core/probe.h"
 #include "hw/xbox/hle/prop.h"
+#include "native/cpu/cpu.h"
 
 #include <time.h>
 
 #define MAX_PROBES 8
+
+/* KOTOR's VLC bit-reader. This exact function is a hot inner helper in
+ * the supplied LA-003 XBE. The native replacement below is opt-in and only
+ * accepted when the executable bytes match this revision. */
+#define KOTOR_XMV_VLC_ENTRY 0x00365d95u
+
 
 static struct {
     uint32_t va, first;
@@ -31,6 +38,186 @@ typedef struct XmvTrace {
 } XmvTrace;
 
 static XmvTrace g_xmv_trace[8];
+
+#ifdef __ANDROID__
+static bool xmv_vlc_fastpath_enabled(void)
+{
+    static unsigned polls;
+    static bool enabled;
+    if ((polls++ & 63u) == 0) {
+        char v[PROP_VALUE_MAX] = "";
+        hle_prop_get("debug.hakux.xmvfastpath", v);
+        enabled = !strcmp(v, "1");
+    }
+    return enabled;
+}
+
+static bool g_xmv_vlc_site_verified;
+
+static bool xmv_vlc_fastpath_site(uint32_t va)
+{
+    if (va != KOTOR_XMV_VLC_ENTRY || g_hle.title.xbe.title_id != 0x4c410003u ||
+        !xmv_vlc_fastpath_enabled()) {
+        return false;
+    }
+
+    /* push ebx; push esi; push edi; mov esi,edx; push ecx; ... */
+    static const uint8_t signature[] = {
+        0x53, 0x56, 0x57, 0x8b, 0xf2, 0x51, 0x8b, 0x79, 0x08, 0x8b, 0x59, 0x04,
+        0x8b, 0x11, 0x0f, 0xb7, 0x0e, 0x83, 0xe1, 0x0f, 0x8a, 0xe9, 0x85, 0xdb,
+        0x7f, 0x08, 0x8b, 0x17, 0x83, 0xc7, 0x04, 0x83, 0xc3, 0x20, 0x3a, 0xd9,
+    };
+    uint8_t actual[sizeof(signature)];
+    if (hle_va_rw(va, actual, sizeof(actual), false) || memcmp(actual, signature, sizeof(actual))) {
+        return false;
+    }
+    g_xmv_vlc_site_verified = true;
+    return true;
+}
+
+typedef struct XmvBitReader {
+    uint32_t bit_buffer;
+    uint32_t bits_left;
+    uint32_t cursor;
+} XmvBitReader;
+
+static bool xmv_read_u16(uint32_t va, uint16_t *value)
+{
+    return hle_va_rw(va, value, sizeof(*value), false) == 0;
+}
+
+static bool xmv_read_u32(uint32_t va, uint32_t *value)
+{
+    return hle_va_rw(va, value, sizeof(*value), false) == 0;
+}
+
+/* Emulate the exact x86 helper at 00365d95. Its ECX points to the bit-reader
+ * state, EDX to a VLC table. EAX returns the selected 12-bit code. The
+ * function preserves EBX/ESI/EDI/ECX, updates the three-word state, and RETs.
+ *
+ * All observed callsites overwrite arithmetic flags before testing them, so
+ * the original flags need not be synthesized here. On any failed guest-memory
+ * access, leave the frame untouched and let FEX execute the original code. */
+static bool xmv_vlc_fastpath(const HleCpu *c, NcFrame *f)
+{
+    if (c->eip != KOTOR_XMV_VLC_ENTRY || !g_xmv_vlc_site_verified ||
+        !xmv_vlc_fastpath_enabled()) {
+        return false;
+    }
+
+    const uint32_t state_va = c->regs[R_ECX];
+    uint32_t return_pc = 0;
+    XmvBitReader state;
+    if (hle_va_rw(state_va, &state, sizeof(state), false) ||
+        hle_va_rw(c->regs[R_ESP], &return_pc, sizeof(return_pc), false) ||
+        !return_pc) {
+        return false;
+    }
+
+    uint32_t table = c->regs[R_EDX];
+    uint32_t bit_buffer = state.bit_buffer;
+    uint32_t bits_left = state.bits_left;
+    uint32_t cursor = state.cursor;
+    uint32_t result = 0;
+    uint16_t root_entry = 0;
+    bool found = false;
+
+    if (!xmv_read_u16(table, &root_entry)) {
+        return false;
+    }
+
+    /* A valid VLC table terminates quickly. The cap makes malformed tables
+     * fall back to the original decoder rather than trapping the guest in C. */
+    for (unsigned depth = 0; depth < 256; depth++) {
+        const uint32_t root_bits = root_entry & 0x0fu;
+
+        if ((int32_t)bits_left <= 0) {
+            if (!xmv_read_u32(cursor, &bit_buffer)) {
+                return false;
+            }
+            cursor += 4;
+            bits_left += 32;
+        }
+
+        const uint8_t bl = (uint8_t)bits_left;
+        const int32_t signed_bl = bl < 0x80u ? (int32_t)bl : (int32_t)bl - 0x100;
+        uint32_t value;
+        if (signed_bl < (int32_t)root_bits) {
+            uint16_t following = 0;
+            if (!xmv_read_u16(cursor + 2, &following)) {
+                return false;
+            }
+            value = (bit_buffer << 16) | following;
+            const uint8_t shift = (uint8_t)(0u - root_bits + (uint32_t)bl + 16u);
+            value >>= shift & 31u;
+        } else {
+            const uint8_t shift = (uint8_t)(0u - root_bits + (uint32_t)bl);
+            value = bit_buffer >> (shift & 31u);
+        }
+
+        const uint32_t mask = root_bits ? ((1u << root_bits) - 1u) : UINT32_MAX;
+        const uint32_t index = value & mask;
+        table += (index + 1u) << 1;
+
+        uint16_t entry = 0;
+        if (!xmv_read_u16(table, &entry)) {
+            return false;
+        }
+        result = (uint32_t)entry >> 4;
+        const uint32_t symbol_bits = entry & 0x0fu;
+        if (symbol_bits) {
+            bits_left -= symbol_bits;
+            found = true;
+            break;
+        }
+
+        /* A zero low nibble selects a deeper table. The fetched word is also
+         * the next iteration's root entry, so keep it instead of reloading. */
+        table += result << 1;
+        if (!xmv_read_u16(table, &root_entry)) {
+            return false;
+        }
+        bits_left -= (uint32_t)root_entry >> 4;
+    }
+
+    if (!found) {
+        return false;
+    }
+
+    if ((int32_t)bits_left <= 0) {
+        if (!xmv_read_u32(cursor, &bit_buffer)) {
+            return false;
+        }
+        cursor += 4;
+        bits_left += 32;
+    }
+
+    state.bit_buffer = bit_buffer;
+    state.bits_left = bits_left;
+    state.cursor = cursor;
+    if (hle_va_rw(state_va, &state, sizeof(state), true)) {
+        return false;
+    }
+
+    nc_frame_set_gpr(f, R_EAX, result);
+    nc_frame_set_gpr(f, R_EDX, bit_buffer);
+    nc_frame_set_gpr(f, R_ESP, c->regs[R_ESP] + 4u);
+    nc_frame_set_eip(f, return_pc);
+
+    static bool logged;
+    if (!logged) {
+        logged = true;
+        hle_log("hakuX-hle-xmv", "native VLC fastpath active (LA-003 00365d95)");
+    }
+    return true;
+}
+#else
+static bool xmv_vlc_fastpath_site(uint32_t va)
+{
+    (void)va;
+    return false;
+}
+#endif
 
 static bool xmv_trace_enabled(void)
 {
@@ -203,7 +390,7 @@ static void backtrace(uint32_t esp, uint32_t va)
 
 bool hle_probe_at(uint32_t va)
 {
-    if (xmv_trace_site(va)) {
+    if (xmv_trace_site(va) || xmv_vlc_fastpath_site(va)) {
         return true;
     }
     for (unsigned i = 0; i < MAX_PROBES && g_probe[i].va; i++) {
@@ -212,6 +399,17 @@ bool hle_probe_at(uint32_t va)
         }
     }
     return false;
+}
+
+bool hle_probe_xmv_vlc_fastpath(const HleCpu *c, NcFrame *f)
+{
+#ifdef __ANDROID__
+    return xmv_vlc_fastpath(c, f);
+#else
+    (void)c;
+    (void)f;
+    return false;
+#endif
 }
 
 void hle_probe_hit(const HleCpu *c)
