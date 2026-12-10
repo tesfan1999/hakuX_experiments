@@ -159,14 +159,6 @@ static bool xmv_frame_fastpath(const HleCpu *c, NcFrame *f)
     }
     return true;
 }
-#else
-static bool xmv_frame_fastpath_site(uint32_t va)
-{
-    (void)va;
-    return false;
-}
-#endif
-
 typedef struct XmvBitReader {
     uint32_t bit_buffer;
     uint32_t bits_left;
@@ -352,6 +344,12 @@ static bool xmv_vlc_fastpath(const HleCpu *c, NcFrame *f)
 }
 #else
 static bool xmv_vlc_fastpath_site(uint32_t va)
+{
+    (void)va;
+    return false;
+}
+
+static bool xmv_frame_fastpath_site(uint32_t va)
 {
     (void)va;
     return false;
