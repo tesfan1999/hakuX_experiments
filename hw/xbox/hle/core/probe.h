@@ -24,5 +24,7 @@ bool hle_probe_at(uint32_t va);
 void hle_probe_hit(const struct HleCpu *c);
 /* Run the guarded KOTOR XMV VLC helper replacement when enabled. */
 bool hle_probe_xmv_vlc_fastpath(const struct HleCpu *c, struct NcFrame *f);
+/* Replace KOTOR's guest WMV2 frame decoder when the native XMV player is ready. */
+bool hle_probe_xmv_frame_fastpath(const struct HleCpu *c, struct NcFrame *f);
 
 #endif
