@@ -117,10 +117,13 @@ static void xmv_trace_hit(const HleCpu *c)
 
     const uint64_t now = xmv_now_ns();
     const uint64_t elapsed = now >= s->start_ns ? now - s->start_ns : 0;
-    uint32_t out_bytes = 0, out_buffer = 0;
+    /* At this callsite, [ebp-4] is the returned buffer pointer and
+     * [ebp-0x1c] is the number of bytes available (confirmed by the
+     * caller's subsequent null check and stream-offset increment). */
+    uint32_t out_buffer = 0, out_bytes = 0;
     if (c->regs[R_EBP] >= 0x1c) {
-        (void)hle_va_rw(c->regs[R_EBP] - 4, &out_bytes, sizeof(out_bytes), false);
-        (void)hle_va_rw(c->regs[R_EBP] - 0x1c, &out_buffer, sizeof(out_buffer), false);
+        (void)hle_va_rw(c->regs[R_EBP] - 4, &out_buffer, sizeof(out_buffer), false);
+        (void)hle_va_rw(c->regs[R_EBP] - 0x1c, &out_bytes, sizeof(out_bytes), false);
     }
     const uint32_t status = c->regs[R_EAX];
     s->active = false;
@@ -130,7 +133,7 @@ static void xmv_trace_hit(const HleCpu *c)
         s->max_ns = elapsed;
     }
     s->total_bytes += out_bytes;
-    s->empty_returns += out_bytes == 0;
+    s->empty_returns += out_buffer == 0 || out_bytes == 0;
     s->error_returns += (int32_t)status < 0;
     s->last_status = status;
     s->last_bytes = out_bytes;
