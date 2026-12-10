@@ -362,9 +362,17 @@ void hle_xmv_ffmpeg_close(HleXmvFfmpeg *decoder)
     xmv_decoder_free(decoder);
 }
 
-/* One KOTOR movie is active at a time. The title's original file I/O path
- * selects it; the decoder itself reads an immutable copy of that XMV file. */
+/* One KOTOR movie is active at a time. The decoder has its own worker:
+ * the vCPU only queues a frame request, and the render thread never waits for
+ * WMV2 decode to finish. */
 static pthread_mutex_t g_xmv_player_mutex = PTHREAD_MUTEX_INITIALIZER;
+static pthread_cond_t g_xmv_player_cond = PTHREAD_COND_INITIALIZER;
+static pthread_mutex_t g_xmv_player_frame_mutex = PTHREAD_MUTEX_INITIALIZER;
+static pthread_t g_xmv_player_thread;
+static bool g_xmv_player_thread_started;
+static bool g_xmv_player_worker_stop;
+static bool g_xmv_player_decode_requested;
+static bool g_xmv_player_native_active;
 static HleXmvFfmpeg *g_xmv_player;
 static uint8_t *g_xmv_player_data;
 static size_t g_xmv_player_size;
@@ -373,29 +381,114 @@ static HleXmvFfmpegInfo g_xmv_player_info;
 static uint64_t g_xmv_player_frames;
 static bool g_xmv_player_eof;
 static bool g_xmv_player_failed;
-static bool g_xmv_player_frame_ready;
-static uint8_t *g_xmv_player_frame;
+
+/* Worker-only decode target; display_frame is published under frame_mutex. */
+static uint8_t *g_xmv_player_decode_frame;
+static uint8_t *g_xmv_player_display_frame;
 static size_t g_xmv_player_frame_size;
 static uint32_t g_xmv_player_frame_pitch;
+static bool g_xmv_player_frame_ready;
+
+static void *xmv_player_worker(void *opaque)
+{
+    (void)opaque;
+    for (;;) {
+        pthread_mutex_lock(&g_xmv_player_mutex);
+        while (!g_xmv_player_worker_stop && !g_xmv_player_decode_requested) {
+            pthread_cond_wait(&g_xmv_player_cond, &g_xmv_player_mutex);
+        }
+        if (g_xmv_player_worker_stop) {
+            pthread_mutex_unlock(&g_xmv_player_mutex);
+            break;
+        }
+
+        /* A boolean pending request deliberately coalesces bursts: if the
+         * decoder falls behind, it decodes the newest requested frame rather
+         * than building an unbounded queue and increasing movie latency. */
+        g_xmv_player_decode_requested = false;
+        HleXmvFfmpeg *decoder = g_xmv_player;
+        uint8_t *decode_frame = g_xmv_player_decode_frame;
+        const size_t frame_size = g_xmv_player_frame_size;
+        const uint32_t pitch = g_xmv_player_frame_pitch;
+        pthread_mutex_unlock(&g_xmv_player_mutex);
+
+        const int ret = decoder
+                            ? hle_xmv_ffmpeg_next_yuy2(decoder, decode_frame, frame_size,
+                                                       pitch, NULL)
+                            : AVERROR(EINVAL);
+
+        pthread_mutex_lock(&g_xmv_player_mutex);
+        if (!g_xmv_player_worker_stop) {
+            if (ret == 1) {
+                pthread_mutex_lock(&g_xmv_player_frame_mutex);
+                memcpy(g_xmv_player_display_frame, decode_frame, frame_size);
+                g_xmv_player_frame_ready = true;
+                pthread_mutex_unlock(&g_xmv_player_frame_mutex);
+                g_xmv_player_frames++;
+                g_xmv_player_native_active = true;
+            } else if (ret == 0) {
+                g_xmv_player_eof = true;
+            } else {
+                g_xmv_player_failed = true;
+            }
+        }
+        pthread_cond_broadcast(&g_xmv_player_cond);
+        const bool stop = g_xmv_player_worker_stop;
+        pthread_mutex_unlock(&g_xmv_player_mutex);
+        if (stop) {
+            break;
+        }
+    }
+    return NULL;
+}
+
+static void xmv_player_worker_stop(void)
+{
+    pthread_mutex_lock(&g_xmv_player_mutex);
+    const bool join = g_xmv_player_thread_started;
+    if (join) {
+        g_xmv_player_worker_stop = true;
+        pthread_cond_broadcast(&g_xmv_player_cond);
+    }
+    const pthread_t thread = g_xmv_player_thread;
+    pthread_mutex_unlock(&g_xmv_player_mutex);
+
+    if (join) {
+        pthread_join(thread, NULL);
+        pthread_mutex_lock(&g_xmv_player_mutex);
+        g_xmv_player_thread_started = false;
+        pthread_mutex_unlock(&g_xmv_player_mutex);
+    }
+}
 
 void hle_xmv_ffmpeg_player_close(void)
 {
+    xmv_player_worker_stop();
+
     pthread_mutex_lock(&g_xmv_player_mutex);
     hle_xmv_ffmpeg_close(g_xmv_player);
     g_xmv_player = NULL;
     free(g_xmv_player_data);
     g_xmv_player_data = NULL;
-    free(g_xmv_player_frame);
-    g_xmv_player_frame = NULL;
-    g_xmv_player_frame_size = 0;
-    g_xmv_player_frame_pitch = 0;
+    free(g_xmv_player_decode_frame);
+    g_xmv_player_decode_frame = NULL;
+    pthread_mutex_lock(&g_xmv_player_frame_mutex);
+    free(g_xmv_player_display_frame);
+    g_xmv_player_display_frame = NULL;
     g_xmv_player_frame_ready = false;
-    g_xmv_player_failed = false;
+    pthread_mutex_unlock(&g_xmv_player_frame_mutex);
+
     g_xmv_player_size = 0;
     g_xmv_player_path[0] = '\0';
     memset(&g_xmv_player_info, 0, sizeof(g_xmv_player_info));
     g_xmv_player_frames = 0;
     g_xmv_player_eof = false;
+    g_xmv_player_failed = false;
+    g_xmv_player_native_active = false;
+    g_xmv_player_worker_stop = false;
+    g_xmv_player_decode_requested = false;
+    g_xmv_player_frame_size = 0;
+    g_xmv_player_frame_pitch = 0;
     pthread_mutex_unlock(&g_xmv_player_mutex);
 }
 
@@ -405,7 +498,7 @@ bool hle_xmv_ffmpeg_player_is_open(const char *path, size_t size)
         return false;
     }
     pthread_mutex_lock(&g_xmv_player_mutex);
-    const bool open = g_xmv_player && !g_xmv_player_eof && !g_xmv_player_failed &&
+    const bool open = g_xmv_player && !g_xmv_player_failed &&
                       g_xmv_player_size == size && !strcmp(g_xmv_player_path, path);
     pthread_mutex_unlock(&g_xmv_player_mutex);
     return open;
@@ -419,31 +512,15 @@ int hle_xmv_ffmpeg_player_open(const char *path, uint8_t *owned_data, size_t siz
     }
 
     pthread_mutex_lock(&g_xmv_player_mutex);
-
-    /* KOTOR opens the same movie more than once while setting up playback.
-     * Don't rewind an already-running decoder for a duplicate open. */
-    if (g_xmv_player && !g_xmv_player_eof &&
-        g_xmv_player_size == size && !strcmp(g_xmv_player_path, path)) {
+    const bool duplicate = g_xmv_player && !g_xmv_player_failed &&
+                           g_xmv_player_size == size && !strcmp(g_xmv_player_path, path);
+    pthread_mutex_unlock(&g_xmv_player_mutex);
+    if (duplicate) {
         free(owned_data);
-        pthread_mutex_unlock(&g_xmv_player_mutex);
         return 0;
     }
 
-    hle_xmv_ffmpeg_close(g_xmv_player);
-    g_xmv_player = NULL;
-    free(g_xmv_player_data);
-    g_xmv_player_data = NULL;
-    free(g_xmv_player_frame);
-    g_xmv_player_frame = NULL;
-    g_xmv_player_frame_size = 0;
-    g_xmv_player_frame_pitch = 0;
-    g_xmv_player_frame_ready = false;
-    g_xmv_player_failed = false;
-    g_xmv_player_size = 0;
-    g_xmv_player_path[0] = '\0';
-    g_xmv_player_frames = 0;
-    g_xmv_player_eof = false;
-    memset(&g_xmv_player_info, 0, sizeof(g_xmv_player_info));
+    hle_xmv_ffmpeg_player_close();
 
     HleXmvFfmpeg *decoder = NULL;
     HleXmvFfmpegInfo info;
@@ -451,7 +528,6 @@ int hle_xmv_ffmpeg_player_open(const char *path, uint8_t *owned_data, size_t siz
     const int ret = hle_xmv_ffmpeg_open(owned_data, size, &decoder, &info);
     if (ret < 0) {
         free(owned_data);
-        pthread_mutex_unlock(&g_xmv_player_mutex);
         return ret;
     }
 
@@ -461,83 +537,91 @@ int hle_xmv_ffmpeg_player_open(const char *path, uint8_t *owned_data, size_t siz
         pitch64 > UINT32_MAX || frame_bytes64 > SIZE_MAX || frame_bytes64 > (64u << 20)) {
         hle_xmv_ffmpeg_close(decoder);
         free(owned_data);
-        pthread_mutex_unlock(&g_xmv_player_mutex);
         return AVERROR(EINVAL);
     }
-    uint8_t *frame = malloc((size_t)frame_bytes64);
-    if (!frame) {
+
+    uint8_t *decode_frame = malloc((size_t)frame_bytes64);
+    uint8_t *display_frame = malloc((size_t)frame_bytes64);
+    if (!decode_frame || !display_frame) {
+        free(decode_frame);
+        free(display_frame);
         hle_xmv_ffmpeg_close(decoder);
         free(owned_data);
-        pthread_mutex_unlock(&g_xmv_player_mutex);
         return AVERROR(ENOMEM);
     }
 
+    pthread_mutex_lock(&g_xmv_player_mutex);
     g_xmv_player = decoder;
     g_xmv_player_data = owned_data;
     g_xmv_player_size = size;
     snprintf(g_xmv_player_path, sizeof(g_xmv_player_path), "%s", path);
     g_xmv_player_info = info;
-    g_xmv_player_frame = frame;
+    g_xmv_player_decode_frame = decode_frame;
     g_xmv_player_frame_size = (size_t)frame_bytes64;
     g_xmv_player_frame_pitch = (uint32_t)pitch64;
+    g_xmv_player_frames = 0;
+    g_xmv_player_eof = false;
+    g_xmv_player_failed = false;
+    g_xmv_player_native_active = false;
+    g_xmv_player_worker_stop = false;
+    g_xmv_player_decode_requested = false;
+
+    pthread_mutex_lock(&g_xmv_player_frame_mutex);
+    g_xmv_player_display_frame = display_frame;
+    g_xmv_player_frame_ready = false;
+    pthread_mutex_unlock(&g_xmv_player_frame_mutex);
+
+    const int thread_ret = pthread_create(&g_xmv_player_thread, NULL, xmv_player_worker, NULL);
+    if (thread_ret != 0) {
+        g_xmv_player = NULL;
+        g_xmv_player_data = NULL;
+        g_xmv_player_decode_frame = NULL;
+        g_xmv_player_frame_size = 0;
+        g_xmv_player_frame_pitch = 0;
+        pthread_mutex_lock(&g_xmv_player_frame_mutex);
+        g_xmv_player_display_frame = NULL;
+        pthread_mutex_unlock(&g_xmv_player_frame_mutex);
+        pthread_mutex_unlock(&g_xmv_player_mutex);
+        free(decode_frame);
+        free(display_frame);
+        hle_xmv_ffmpeg_close(decoder);
+        free(owned_data);
+        return AVERROR(ENOMEM);
+    }
+    g_xmv_player_thread_started = true;
     pthread_mutex_unlock(&g_xmv_player_mutex);
     return 0;
 }
 
-int hle_xmv_ffmpeg_player_next_yuy2(uint32_t width, uint32_t height,
-                                     uint8_t *dst, size_t dst_size,
-                                     uint32_t dst_pitch, int64_t *pts_ms)
-{
-    if (!dst || !width || !height) {
-        return AVERROR(EINVAL);
-    }
-
-    pthread_mutex_lock(&g_xmv_player_mutex);
-    if (!g_xmv_player || g_xmv_player_eof ||
-        g_xmv_player_info.width != width || g_xmv_player_info.height != height) {
-        pthread_mutex_unlock(&g_xmv_player_mutex);
-        return 0;
-    }
-
-    const int ret = hle_xmv_ffmpeg_next_yuy2(g_xmv_player, dst, dst_size,
-                                              dst_pitch, pts_ms);
-    if (ret == 1) {
-        g_xmv_player_frames++;
-    } else if (ret == 0) {
-        g_xmv_player_eof = true;
-    }
-    pthread_mutex_unlock(&g_xmv_player_mutex);
-    return ret;
-}
-
-/* Decode one video frame on the guest's video-packet boundary. The packet
- * timing and audio path remain owned by the title; this replaces only WMV2
- * pixel reconstruction. */
+/* Queue a decode request without doing WMV2 work on the vCPU. The first call
+ * waits only for the first frame, so the renderer never substitutes an
+ * uninitialized native buffer. Later calls are nonblocking; if decoding
+ * falls behind, the most recently completed frame remains on screen. */
 int hle_xmv_ffmpeg_player_decode_next(void)
 {
     pthread_mutex_lock(&g_xmv_player_mutex);
-    if (!g_xmv_player || g_xmv_player_eof || g_xmv_player_failed || !g_xmv_player_frame) {
+    if (!g_xmv_player || !g_xmv_player_thread_started) {
         pthread_mutex_unlock(&g_xmv_player_mutex);
         return 0;
     }
 
-    const int ret = hle_xmv_ffmpeg_next_yuy2(g_xmv_player, g_xmv_player_frame,
-                                               g_xmv_player_frame_size,
-                                               g_xmv_player_frame_pitch, NULL);
-    if (ret == 1) {
-        g_xmv_player_frames++;
-        g_xmv_player_frame_ready = true;
-    } else if (ret == 0) {
-        g_xmv_player_eof = true;
-    } else {
-        g_xmv_player_failed = true;
-        g_xmv_player_frame_ready = false;
+    if (!g_xmv_player_eof && !g_xmv_player_failed) {
+        g_xmv_player_decode_requested = true;
+        pthread_cond_signal(&g_xmv_player_cond);
     }
+
+    while (!g_xmv_player_native_active && !g_xmv_player_failed &&
+           !g_xmv_player_eof && !g_xmv_player_worker_stop) {
+        pthread_cond_wait(&g_xmv_player_cond, &g_xmv_player_mutex);
+    }
+
+    const bool active = g_xmv_player_native_active;
     pthread_mutex_unlock(&g_xmv_player_mutex);
-    return ret;
+    return active ? 1 : 0;
 }
 
-/* Copy the most recently decoded frame for the HLE overlay thread. */
+/* Copy a published frame under a short lock. This lock is never held by the
+ * decoder while it is parsing packets or reconstructing macroblocks. */
 bool hle_xmv_ffmpeg_player_copy_latest(uint8_t *dst, size_t dst_size,
                                         uint32_t *width, uint32_t *height,
                                         uint32_t *pitch)
@@ -545,16 +629,16 @@ bool hle_xmv_ffmpeg_player_copy_latest(uint8_t *dst, size_t dst_size,
     if (!dst || !width || !height || !pitch) {
         return false;
     }
-    pthread_mutex_lock(&g_xmv_player_mutex);
-    const bool ready = g_xmv_player && !g_xmv_player_failed &&
-                       g_xmv_player_frame_ready && g_xmv_player_frame &&
+
+    pthread_mutex_lock(&g_xmv_player_frame_mutex);
+    const bool ready = g_xmv_player_frame_ready && g_xmv_player_display_frame &&
                        g_xmv_player_frame_size <= dst_size;
     if (ready) {
-        memcpy(dst, g_xmv_player_frame, g_xmv_player_frame_size);
+        memcpy(dst, g_xmv_player_display_frame, g_xmv_player_frame_size);
         *width = g_xmv_player_info.width;
         *height = g_xmv_player_info.height;
         *pitch = g_xmv_player_frame_pitch;
     }
-    pthread_mutex_unlock(&g_xmv_player_mutex);
+    pthread_mutex_unlock(&g_xmv_player_frame_mutex);
     return ready;
 }
