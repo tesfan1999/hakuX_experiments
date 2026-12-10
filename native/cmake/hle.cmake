@@ -35,6 +35,7 @@ add_library(hakux_hle STATIC
   ${NC_HLE}/hitch.c
   ${NC_HLE}/core/title.c
   ${NC_HLE}/core/probe.c
+  ${NC_HLE}/core/xmv_ffmpeg.c
   ${NC_HLE}/core/xbe_guest.c
   ${NC_HLE}/front/arena.c
   ${NC_HLE}/front/fe.c
@@ -88,6 +89,26 @@ target_compile_definitions(hakux_hle PUBLIC CONFIG_VULKAN=1 HAKUX_HLE_GPU=1 HAKU
 target_compile_options(hakux_hle PRIVATE -Wno-unused-parameter -Wno-unused-function -Wno-sign-compare)
 target_link_libraries(hakux_hle PUBLIC nc_glib nc_volk nc_spirv_reflect glslang SPIRV
                       glslang-default-resource-limits android log)
+
+# The native KOTOR movie path uses FFmpeg's XMV demuxer and WMV2 decoder.
+# The build workflow installs only those enabled components under NC_DEPS.
+set(NC_FFMPEG "${NC_DEPS}/ffmpeg-install")
+foreach(_ffmpeg_file
+    "${NC_FFMPEG}/include/libavformat/avformat.h"
+    "${NC_FFMPEG}/include/libavcodec/avcodec.h"
+    "${NC_FFMPEG}/lib/libavformat.so"
+    "${NC_FFMPEG}/lib/libavcodec.so"
+    "${NC_FFMPEG}/lib/libavutil.so")
+  if(NOT EXISTS "${_ffmpeg_file}")
+    message(FATAL_ERROR "KOTOR's native XMV decoder requires FFmpeg; missing ${_ffmpeg_file}")
+  endif()
+endforeach()
+target_include_directories(hakux_hle PRIVATE "${NC_FFMPEG}/include")
+target_link_libraries(hakux_hle PUBLIC
+  "${NC_FFMPEG}/lib/libavformat.so"
+  "${NC_FFMPEG}/lib/libavcodec.so"
+  "${NC_FFMPEG}/lib/libavutil.so"
+)
 
 # The MCPX APU: xemu's device (hw/xbox/mcpx/apu) ported onto the core's own
 # services (native/dev/apu/apu_base.h).
