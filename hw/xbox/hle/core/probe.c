@@ -6,12 +6,144 @@
 #include "hw/xbox/hle/core/probe.h"
 #include "hw/xbox/hle/prop.h"
 
+#include <time.h>
+
 #define MAX_PROBES 8
 
 static struct {
     uint32_t va, first;
     uint64_t hits;
 } g_probe[MAX_PROBES];
+
+/* KOTOR's XMV source callback: the indirect call and its return address in
+ * the XMV section of the supplied LA-003 XBE. The hook pair times only the
+ * callback itself, not the decoder's surrounding packet processing. */
+#define KOTOR_XMV_SOURCE_CALL 0x00362054u
+#define KOTOR_XMV_SOURCE_RET  0x00362057u
+
+typedef struct XmvTrace {
+    uint32_t tid;
+    bool used, active;
+    uint64_t start_ns, calls, total_ns, max_ns, total_bytes;
+    uint64_t empty_returns, error_returns, nested_entries;
+    uint32_t callback, context;
+    uint32_t last_status, last_bytes, last_buffer;
+} XmvTrace;
+
+static XmvTrace g_xmv_trace[8];
+
+static bool xmv_trace_enabled(void)
+{
+#ifdef __ANDROID__
+    static unsigned polls;
+    static bool enabled;
+    if ((polls++ & 63u) == 0) {
+        char v[PROP_VALUE_MAX] = "";
+        hle_prop_get("debug.hakux.xmvtrace", v);
+        enabled = !strcmp(v, "0") ? false : v[0] != 0;
+    }
+    return enabled;
+#else
+    return false;
+#endif
+}
+
+static bool xmv_trace_site(uint32_t va)
+{
+    return g_hle.title.xbe.title_id == 0x4c410003u && xmv_trace_enabled() &&
+           (va == KOTOR_XMV_SOURCE_CALL || va == KOTOR_XMV_SOURCE_RET);
+}
+
+static uint64_t xmv_now_ns(void)
+{
+    struct timespec ts;
+    clock_gettime(CLOCK_MONOTONIC, &ts);
+    return (uint64_t)ts.tv_sec * 1000000000ull + (uint64_t)ts.tv_nsec;
+}
+
+static XmvTrace *xmv_trace_slot(uint32_t tid, bool create)
+{
+    XmvTrace *free_slot = NULL;
+    for (unsigned i = 0; i < sizeof(g_xmv_trace) / sizeof(g_xmv_trace[0]); i++) {
+        if (g_xmv_trace[i].used && g_xmv_trace[i].tid == tid) {
+            return &g_xmv_trace[i];
+        }
+        if (!g_xmv_trace[i].used && !free_slot) {
+            free_slot = &g_xmv_trace[i];
+        }
+    }
+    if (create && free_slot) {
+        memset(free_slot, 0, sizeof(*free_slot));
+        free_slot->used = true;
+        free_slot->tid = tid;
+        return free_slot;
+    }
+    return NULL;
+}
+
+static void xmv_trace_hit(const HleCpu *c)
+{
+    const uint32_t va = c->eip;
+    XmvTrace *s = xmv_trace_slot(c->thread_id, va == KOTOR_XMV_SOURCE_CALL);
+    if (!s) {
+        return;
+    }
+    if (va == KOTOR_XMV_SOURCE_CALL) {
+        if (s->active) {
+            s->nested_entries++;
+        }
+        s->active = true;
+        s->start_ns = xmv_now_ns();
+        s->callback = 0;
+        s->context = 0;
+        (void)hle_va_rw(c->regs[R_ESI] + 0x1c, &s->callback, sizeof(s->callback), false);
+        (void)hle_va_rw(c->regs[R_ESI] + 0x24, &s->context, sizeof(s->context), false);
+        return;
+    }
+    if (va != KOTOR_XMV_SOURCE_RET || !s->active) {
+        return;
+    }
+
+    const uint64_t now = xmv_now_ns();
+    const uint64_t elapsed = now >= s->start_ns ? now - s->start_ns : 0;
+    uint32_t out_bytes = 0, out_buffer = 0;
+    if (c->regs[R_EBP] >= 0x1c) {
+        (void)hle_va_rw(c->regs[R_EBP] - 4, &out_bytes, sizeof(out_bytes), false);
+        (void)hle_va_rw(c->regs[R_EBP] - 0x1c, &out_buffer, sizeof(out_buffer), false);
+    }
+    const uint32_t status = c->regs[R_EAX];
+    s->active = false;
+    s->calls++;
+    s->total_ns += elapsed;
+    if (elapsed > s->max_ns) {
+        s->max_ns = elapsed;
+    }
+    s->total_bytes += out_bytes;
+    s->empty_returns += out_bytes == 0;
+    s->error_returns += (int32_t)status < 0;
+    s->last_status = status;
+    s->last_bytes = out_bytes;
+    s->last_buffer = out_buffer;
+
+    if (s->calls <= 24) {
+        hle_log("hakuX-hle-xmv",
+                "source tid=%u call=%llu us=%llu status=%08x out_bytes=%u out_ptr=%08x callback=%08x ctx=%08x",
+                s->tid, (unsigned long long)s->calls, (unsigned long long)(elapsed / 1000),
+                status, out_bytes, out_buffer, s->callback, s->context);
+    } else if ((s->calls & 63u) == 0) {
+        hle_log("hakuX-hle-xmv",
+                "summary tid=%u calls=%llu avg_us=%.1f max_us=%llu bytes=%llu empty=%llu errors=%llu nested=%llu "
+                "last_status=%08x last_bytes=%u last_ptr=%08x",
+                s->tid, (unsigned long long)s->calls,
+                (double)s->total_ns / (double)s->calls / 1000.0,
+                (unsigned long long)(s->max_ns / 1000),
+                (unsigned long long)s->total_bytes,
+                (unsigned long long)s->empty_returns,
+                (unsigned long long)s->error_returns,
+                (unsigned long long)s->nested_entries,
+                s->last_status, s->last_bytes, s->last_buffer);
+    }
+}
 
 /* Whether va is in an executable section of the title's XBE. */
 static bool in_code(uint32_t va)
@@ -57,6 +189,9 @@ static void backtrace(uint32_t esp, uint32_t va)
 
 bool hle_probe_at(uint32_t va)
 {
+    if (xmv_trace_site(va)) {
+        return true;
+    }
     for (unsigned i = 0; i < MAX_PROBES && g_probe[i].va; i++) {
         if (g_probe[i].va == va) {
             return true;
@@ -68,6 +203,9 @@ bool hle_probe_at(uint32_t va)
 void hle_probe_hit(const HleCpu *c)
 {
     const uint32_t va = c->eip;
+    if (xmv_trace_site(va)) {
+        xmv_trace_hit(c);
+    }
     static int stack = -1;
     static uint32_t word_va;
     if (stack < 0) {

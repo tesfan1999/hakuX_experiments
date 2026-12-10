@@ -24,6 +24,7 @@ enum { R_EAX, R_ECX, R_EDX, R_EBX, R_ESP, R_EBP, R_ESI, R_EDI };
 typedef struct HleCpu {
     uint32_t regs[8];
     uint32_t eip;
+    uint32_t thread_id;         /* current Xbox thread at a probe */
     uint32_t eflags;            /* IF at least */
     uint32_t fs_base;
     bool halted;                /* diagnostics: the guest CPU idles */

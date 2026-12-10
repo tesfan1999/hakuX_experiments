@@ -58,3 +58,23 @@ adb shell setprop debug.hakux.fmvprof 0
 
 Do not remove or bypass `coh_pend_wait` based on intuition alone. It protects
 correctness when the GPU has pending writes to the video surface.
+
+## KOTOR XMV callback and per-thread CPU profile
+
+For the KOTOR LA-003 XBE (title ID `4c410003`), set
+`debug.hakux.xmvtrace=1` **before launching the title**. The XBE's source
+callback at `00362054` is hooked at its call instruction and at return address
+`00362057`. The trace measures the callback interval only and reports its
+guest thread ID, elapsed microseconds, return status, output byte count,
+output pointer, callback target, and context. It logs the first 24 calls per
+thread, then a summary every 64 calls. It does not replace the callback or
+modify its arguments.
+
+The existing `debug.hakux.perf=1` PC profile now groups guest and host samples
+by the current Xbox thread. Its `hakuX-hle-prof` lines begin with `t<ID>`.
+Read those rows alongside `hakuX-hle-xmv` callback timings to distinguish
+time spent decoding from time spent waiting for source data.
+
+`debug.hakux.xmvtrace` must be enabled before the relevant XBE code is first
+translated, so restart the title after changing it. The callback trace is
+specific to the supplied KOTOR XBE build; the per-thread PC sampler is general.

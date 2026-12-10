@@ -119,6 +119,6 @@ bool hle_hitch_overlay(char *buf, size_t n);
 #define HLE_PC_HOST 0xF0000000u
 #define HLE_PC_SYSOP 0x08000000u    /* host code of a kernel call or hook (else FEX) */
 #define HLE_PC_IDLE 0xFFFFFFFFu     /* the vCPU waits for an interrupt (halted) */
-extern bool (*g_hle_pc_sampler)(uint32_t *pc);
+extern bool (*g_hle_pc_sampler)(uint32_t *pc, uint32_t *thread_id);
 
 #endif

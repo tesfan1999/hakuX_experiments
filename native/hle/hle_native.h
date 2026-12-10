@@ -50,6 +50,8 @@ void nc_hle_pipeline_progress(uint32_t *done, uint32_t *total);
  * dropped when nothing is translated yet. */
 extern HleCpu nc_hle_regs;
 void nc_hle_host_init(NcKernel *k, NcVm *vm, NcCpu *cpu);
+/* Published by the guest scheduler for the SIGPROF PC sampler (vCPU thread). */
+void nc_hle_set_current_thread_id(uint32_t id);
 void nc_hle_host_flush(void);
 void nc_hle_host_flush_discard(void);
 

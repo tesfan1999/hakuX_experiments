@@ -32,6 +32,12 @@ void nc_hle_dirty_init(NcVm *vm);
 static NcCpu *g_cpu;
 static uint32_t g_fs_base;
 static bool g_active;
+static volatile sig_atomic_t g_guest_tid;
+
+void nc_hle_set_current_thread_id(uint32_t id)
+{
+    __atomic_store_n(&g_guest_tid, (sig_atomic_t)id, __ATOMIC_RELAXED);
+}
 
 void nc_hle_set_pipeline_options(bool async, bool prebuild)
 {
@@ -80,6 +86,7 @@ void nc_hle_boot(NcKernel *k, NcVm *vm, NcCpu *cpu, const NcCpuContext *boot)
 {
     g_cpu = cpu;
     g_fs_base = k->kpcr_va;
+    nc_hle_set_current_thread_id(k->current ? k->current->id : 0);
     smp_setup();
     nc_hle_host_init(k, vm, cpu);
     nc_hle_dirty_init(vm);
@@ -108,6 +115,7 @@ void nc_hle_boot(NcKernel *k, NcVm *vm, NcCpu *cpu, const NcCpuContext *boot)
     memset(env, 0, sizeof(*env));
     env->regs[R_ESP] = nc_context_gpr(boot, NC_ESP);
     env->eip = nc_context_eip(boot);
+    env->thread_id = k->current ? k->current->id : 0;
     env->eflags = 0x202;
     env->fs_base = g_fs_base;
     hle_title_start();
@@ -155,6 +163,7 @@ static pthread_t g_smp_thread;
 static bool g_smp_ready;
 static uintptr_t g_smp_base;
 static volatile uint32_t g_smp_pc;
+static volatile sig_atomic_t g_smp_tid_pc;
 static uint32_t g_smp_seq;
 static pthread_mutex_t g_smp_mu = PTHREAD_MUTEX_INITIALIZER;
 
@@ -173,10 +182,11 @@ static void smp_signal(int sig, siginfo_t *si, void *uc)
             (pc >= g_smp_base && off < ((uintptr_t)SMP_OUTSIDE << 4) ? (uint32_t)(off >> 4) : SMP_OUTSIDE);
     }
     g_smp_pc = v;
+    g_smp_tid_pc = __atomic_load_n(&g_guest_tid, __ATOMIC_RELAXED);
     __atomic_add_fetch(&g_smp_seq, 1, __ATOMIC_RELEASE);
 }
 
-static bool smp_sample(uint32_t *pc)
+static bool smp_sample(uint32_t *pc, uint32_t *thread_id)
 {
     if (!g_smp_ready) {
         return false;
@@ -189,6 +199,9 @@ static bool smp_sample(uint32_t *pc)
         for (int i = 0; i < 200 && !ok; i++) {
             if (__atomic_load_n(&g_smp_seq, __ATOMIC_ACQUIRE) != seq) {
                 *pc = g_smp_pc;
+                if (thread_id) {
+                    *thread_id = (uint32_t)g_smp_tid_pc;
+                }
                 ok = true;
             } else {
                 const struct timespec ts = {0, 10000};
@@ -242,6 +255,7 @@ void nc_hle_hook(NcKernel *k, NcFrame *f)
         env->regs[i] = (uint32_t)r[i];
     }
     env->eip = (uint32_t)*nc_frame_rip(f);
+    env->thread_id = k->current ? k->current->id : 0;
     env->eflags = nc_frame_if(f) ? 0x202u : 0x002u;
     env->fs_base = g_fs_base;
     if (hle_probe_at(env->eip)) {

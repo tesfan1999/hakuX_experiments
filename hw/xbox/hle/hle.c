@@ -227,7 +227,7 @@ static struct {
     HleThread th;
     bool started;
     volatile bool stop;
-    uint32_t eip[SMP_SLOTS], cnt[SMP_SLOTS];
+    uint32_t eip[SMP_SLOTS], tid[SMP_SLOTS], cnt[SMP_SLOTS];
     uint64_t n, halted, dropped;
 } g_smp;
 
@@ -242,15 +242,17 @@ static void *smp_thread(void *opaque)
             } else {
                 HleCpu *env = cpu;
                 uint32_t eip = (uint32_t)(env->eip);
-                if (g_hle_pc_sampler && !g_hle_pc_sampler(&eip)) {
+                uint32_t tid = env->thread_id;
+                if (g_hle_pc_sampler && !g_hle_pc_sampler(&eip, &tid)) {
                     eip = (uint32_t)(env->eip);
+                    tid = env->thread_id;
                 } else if (g_hle_pc_sampler && eip == HLE_PC_IDLE) {
                     g_smp.halted++;
                     g_usleep(1000);
                     continue;
                 }
-                unsigned i = (eip * 2654435761u) >> 20 & (SMP_SLOTS - 1), k = 0;
-                while (k < SMP_SLOTS && g_smp.cnt[i] && g_smp.eip[i] != eip) {
+                unsigned i = ((eip ^ (tid * 2654435761u)) * 2654435761u) >> 20 & (SMP_SLOTS - 1), k = 0;
+                while (k < SMP_SLOTS && g_smp.cnt[i] && (g_smp.eip[i] != eip || g_smp.tid[i] != tid)) {
                     i = (i + 1) & (SMP_SLOTS - 1);
                     k++;
                 }
@@ -258,6 +260,7 @@ static void *smp_thread(void *opaque)
                     g_smp.dropped++;
                 } else {
                     g_smp.eip[i] = eip;
+                    g_smp.tid[i] = tid;
                     g_smp.cnt[i]++;
                 }
             }
@@ -273,6 +276,7 @@ static void smp_start(void)
         return;
     }
     memset(g_smp.eip, 0, sizeof(g_smp.eip));
+    memset(g_smp.tid, 0, sizeof(g_smp.tid));
     memset(g_smp.cnt, 0, sizeof(g_smp.cnt));
     g_smp.n = g_smp.halted = g_smp.dropped = 0;
     g_smp.stop = false;
@@ -305,11 +309,12 @@ static void smp_stop(void)
         const uint32_t e = g_smp.eip[best];
         if (g_hle_pc_sampler && (e & HLE_PC_HOST) == HLE_PC_HOST) {
             /* host code: the offset in the core library (addr2line it) */
-            hle_log("hakuX-hle-prof", "  host+%06x %5u %.1f%% (%s)", (e & ~(HLE_PC_HOST | HLE_PC_SYSOP)) << 4,
-                    g_smp.cnt[best], 100.0 * g_smp.cnt[best] / n, e & HLE_PC_SYSOP ? "kernel call / hook" : "FEX");
+            hle_log("hakuX-hle-prof", "  t%u host+%06x %5u %.1f%% (%s)", g_smp.tid[best],
+                    (e & ~(HLE_PC_HOST | HLE_PC_SYSOP)) << 4, g_smp.cnt[best],
+                    100.0 * g_smp.cnt[best] / n, e & HLE_PC_SYSOP ? "kernel call / hook" : "FEX");
         } else {
-            hle_log("hakuX-hle-prof", "  eip %08x %5u %.1f%%", e, g_smp.cnt[best],
-                    100.0 * g_smp.cnt[best] / n);
+            hle_log("hakuX-hle-prof", "  t%u eip %08x %5u %.1f%%", g_smp.tid[best], e,
+                    g_smp.cnt[best], 100.0 * g_smp.cnt[best] / n);
         }
         g_smp.cnt[best] = 0;
     }

@@ -19,6 +19,7 @@
  *     PRCB at 0x28 starting with CurrentThread
  */
 #include "native/kernel/kernel.h"
+#include "native/hle/hle_native.h"
 
 #include <stdio.h>
 #include <time.h>
@@ -470,6 +471,7 @@ void nc_ps_schedule(NcKernel *k, NcFrame *f)
     next->fresh = false;
     pcr_enter(k, next);
     k->current = next;
+    nc_hle_set_current_thread_id(next->id);
     next->state = NC_T_RUNNING;
     next->run_seq = next->ready_seq;    /* its place, kept if it is switched out */
     next->ready_seq = 0;
