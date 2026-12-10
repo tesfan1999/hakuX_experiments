@@ -218,7 +218,7 @@ static float stutter_ms(void)
     return g_h.stutter_ms_env > 0 ? g_h.stutter_ms_env : MAX(2.0f * expected_ms(), 50.0f);
 }
 
-bool (*g_hle_pc_sampler)(uint32_t *pc);
+bool (*g_hle_pc_sampler)(uint32_t *pc, uint32_t *thread_id);
 
 static bool is_host(uint32_t eip)
 {
@@ -421,7 +421,7 @@ static void sample(Eip *e)
     }
     HleCpu *env = cpu;
     uint32_t eip = (uint32_t)(env->eip);
-    if (g_hle_pc_sampler && !g_hle_pc_sampler(&eip)) {
+    if (g_hle_pc_sampler && !g_hle_pc_sampler(&eip, NULL)) {
         eip = (uint32_t)(env->eip);
     } else if (g_hle_pc_sampler && eip == HLE_PC_IDLE) {
         e->halted++;
