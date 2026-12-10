@@ -136,20 +136,6 @@ static bool xmv_read_bytes(XmvPageCache *cache, uint32_t va, void *dst, size_t s
     return hle_va_rw(va, dst, size, false) == 0;
 }
 
-static bool xmv_write_bytes(XmvPageCache *cache, uint32_t va, const void *src, size_t size)
-{
-    if (size && size <= HLE_PAGE_SIZE &&
-        (va & (HLE_PAGE_SIZE - 1u)) <= HLE_PAGE_SIZE - size) {
-        uint8_t *page = xmv_cached_page(cache, va);
-        if (page) {
-            hle_va_store(va, (uint32_t)size);
-            memcpy(page + (va & (HLE_PAGE_SIZE - 1u)), src, size);
-            return true;
-        }
-    }
-    return hle_va_rw(va, (void *)src, size, true) == 0;
-}
-
 static bool xmv_read_u16(XmvPageCache *cache, uint32_t va, uint16_t *value)
 {
     return xmv_read_bytes(cache, va, value, sizeof(*value));
@@ -269,7 +255,7 @@ static bool xmv_vlc_fastpath(const HleCpu *c, NcFrame *f)
     state.bit_buffer = bit_buffer;
     state.bits_left = bits_left;
     state.cursor = cursor;
-    if (!xmv_write_bytes(&page_cache, state_va, &state, sizeof(state))) {
+    if (hle_va_rw(state_va, &state, sizeof(state), true)) {
         return false;
     }
 
