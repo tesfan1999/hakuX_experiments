@@ -14,7 +14,6 @@
 #include "native/kernel/kernel.h"
 #include "native/core/irq.h"
 #include "native/core/xdvdfs.h"
-#include "native/hle/hle_native.h"
 
 #include <ctype.h>
 #include <dirent.h>
@@ -27,7 +26,6 @@
 #include <sys/stat.h>
 #include <sys/statvfs.h>
 #include <time.h>
-#include <strings.h>
 #include <unistd.h>
 #ifdef __ANDROID__
 #include "hw/xbox/hle/prop.h"
@@ -1033,35 +1031,6 @@ static uint32_t dir_mismatch(const char *path, uint32_t options, uint32_t st)
     return st;
 }
 
-/* KOTOR's XMV player uses the exact file the title opens from its XDVDFS
- * disc. The normal file handle/read path remains untouched for audio and all
- * other callers; this is a private immutable copy for FFmpeg's seekable AVIO. */
-static void nc_io_offer_xmv(NcKernel *k, const char *rel, const NcDiscFile *df)
-{
-    if (!rel || !df || (df->attr & 0x10u) || df->size < 48u ||
-        df->size > (96u * 1024u * 1024u)) {
-        return;
-    }
-    const char *ext = strrchr(rel, '.');
-    if (!ext || strcasecmp(ext, ".xmv") != 0) {
-        return;
-    }
-
-    uint8_t *movie = malloc(df->size);
-    if (!movie) {
-        nc_log("hakuX-native-io", "XMV native decoder: allocation failed for %s (%u bytes)",
-               rel, df->size);
-        return;
-    }
-    if (!nc_disc_read_file(k->disc, df, 0, movie, df->size)) {
-        free(movie);
-        nc_log("hakuX-native-io", "XMV native decoder: couldn't read %s", rel);
-        return;
-    }
-    /* Takes ownership even if FFmpeg cannot open this title's XMV variant. */
-    nc_hle_xmv_open(rel, movie, df->size);
-}
-
 static uint32_t do_open(NcKernel *k, uint32_t access, uint32_t attrs, uint32_t disposition, uint32_t options,
                         uint32_t *handle, uint32_t *info)
 {
@@ -1122,9 +1091,6 @@ static uint32_t do_open(NcKernel *k, uint32_t access, uint32_t attrs, uint32_t d
         nf->disc = df;
         nf->is_dir = dir;
         *info = 1; /* FILE_OPENED */
-        if (!dir) {
-            nc_io_offer_xmv(k, rel, &df);
-        }
     } else if (dev == 0) {
         /* Partition0 is the whole disk, opened raw for its config sectors:
          * they read as zeros (no refurb or cache records) and writes drop. */
