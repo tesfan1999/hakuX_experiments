@@ -373,6 +373,11 @@ static char g_xmv_player_path[256];
 static HleXmvFfmpegInfo g_xmv_player_info;
 static uint64_t g_xmv_player_frames;
 static bool g_xmv_player_eof;
+static bool g_xmv_player_failed;
+static bool g_xmv_player_frame_ready;
+static uint8_t *g_xmv_player_frame;
+static size_t g_xmv_player_frame_size;
+static uint32_t g_xmv_player_frame_pitch;
 
 void hle_xmv_ffmpeg_player_close(void)
 {
@@ -381,6 +386,12 @@ void hle_xmv_ffmpeg_player_close(void)
     g_xmv_player = NULL;
     free(g_xmv_player_data);
     g_xmv_player_data = NULL;
+    free(g_xmv_player_frame);
+    g_xmv_player_frame = NULL;
+    g_xmv_player_frame_size = 0;
+    g_xmv_player_frame_pitch = 0;
+    g_xmv_player_frame_ready = false;
+    g_xmv_player_failed = false;
     g_xmv_player_size = 0;
     g_xmv_player_path[0] = '\0';
     memset(&g_xmv_player_info, 0, sizeof(g_xmv_player_info));
@@ -411,6 +422,12 @@ int hle_xmv_ffmpeg_player_open(const char *path, uint8_t *owned_data, size_t siz
     g_xmv_player = NULL;
     free(g_xmv_player_data);
     g_xmv_player_data = NULL;
+    free(g_xmv_player_frame);
+    g_xmv_player_frame = NULL;
+    g_xmv_player_frame_size = 0;
+    g_xmv_player_frame_pitch = 0;
+    g_xmv_player_frame_ready = false;
+    g_xmv_player_failed = false;
     g_xmv_player_size = 0;
     g_xmv_player_path[0] = '\0';
     g_xmv_player_frames = 0;
@@ -427,11 +444,31 @@ int hle_xmv_ffmpeg_player_open(const char *path, uint8_t *owned_data, size_t siz
         return ret;
     }
 
+    const uint64_t pitch64 = (uint64_t)info.width * 2u;
+    const uint64_t frame_bytes64 = pitch64 * info.height;
+    if (!info.width || !info.height || (info.width & 1u) ||
+        pitch64 > UINT32_MAX || frame_bytes64 > SIZE_MAX || frame_bytes64 > (64u << 20)) {
+        hle_xmv_ffmpeg_close(decoder);
+        free(owned_data);
+        pthread_mutex_unlock(&g_xmv_player_mutex);
+        return AVERROR(EINVAL);
+    }
+    uint8_t *frame = malloc((size_t)frame_bytes64);
+    if (!frame) {
+        hle_xmv_ffmpeg_close(decoder);
+        free(owned_data);
+        pthread_mutex_unlock(&g_xmv_player_mutex);
+        return AVERROR(ENOMEM);
+    }
+
     g_xmv_player = decoder;
     g_xmv_player_data = owned_data;
     g_xmv_player_size = size;
     snprintf(g_xmv_player_path, sizeof(g_xmv_player_path), "%s", path);
     g_xmv_player_info = info;
+    g_xmv_player_frame = frame;
+    g_xmv_player_frame_size = (size_t)frame_bytes64;
+    g_xmv_player_frame_pitch = (uint32_t)pitch64;
     pthread_mutex_unlock(&g_xmv_player_mutex);
     return 0;
 }
@@ -460,4 +497,53 @@ int hle_xmv_ffmpeg_player_next_yuy2(uint32_t width, uint32_t height,
     }
     pthread_mutex_unlock(&g_xmv_player_mutex);
     return ret;
+}
+
+/* Decode one video frame on the guest's video-packet boundary. The packet
+ * timing and audio path remain owned by the title; this replaces only WMV2
+ * pixel reconstruction. */
+int hle_xmv_ffmpeg_player_decode_next(void)
+{
+    pthread_mutex_lock(&g_xmv_player_mutex);
+    if (!g_xmv_player || g_xmv_player_eof || g_xmv_player_failed || !g_xmv_player_frame) {
+        pthread_mutex_unlock(&g_xmv_player_mutex);
+        return 0;
+    }
+
+    const int ret = hle_xmv_ffmpeg_next_yuy2(g_xmv_player, g_xmv_player_frame,
+                                               g_xmv_player_frame_size,
+                                               g_xmv_player_frame_pitch, NULL);
+    if (ret == 1) {
+        g_xmv_player_frames++;
+        g_xmv_player_frame_ready = true;
+    } else if (ret == 0) {
+        g_xmv_player_eof = true;
+    } else {
+        g_xmv_player_failed = true;
+        g_xmv_player_frame_ready = false;
+    }
+    pthread_mutex_unlock(&g_xmv_player_mutex);
+    return ret;
+}
+
+/* Copy the most recently decoded frame for the HLE overlay thread. */
+bool hle_xmv_ffmpeg_player_copy_latest(uint8_t *dst, size_t dst_size,
+                                        uint32_t *width, uint32_t *height,
+                                        uint32_t *pitch)
+{
+    if (!dst || !width || !height || !pitch) {
+        return false;
+    }
+    pthread_mutex_lock(&g_xmv_player_mutex);
+    const bool ready = g_xmv_player && !g_xmv_player_failed &&
+                       g_xmv_player_frame_ready && g_xmv_player_frame &&
+                       g_xmv_player_frame_size <= dst_size;
+    if (ready) {
+        memcpy(dst, g_xmv_player_frame, g_xmv_player_frame_size);
+        *width = g_xmv_player_info.width;
+        *height = g_xmv_player_info.height;
+        *pitch = g_xmv_player_frame_pitch;
+    }
+    pthread_mutex_unlock(&g_xmv_player_mutex);
+    return ready;
 }
