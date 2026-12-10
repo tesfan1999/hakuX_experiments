@@ -59,7 +59,6 @@ cd "$SRC"
   --disable-outdevs \
   --disable-avdevice \
   --disable-avfilter \
-  --disable-postproc \
   --extra-cflags="-fPIC" \
   --extra-ldflags="-Wl,-z,max-page-size=16384"
 
