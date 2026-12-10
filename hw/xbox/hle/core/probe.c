@@ -94,58 +94,14 @@ typedef struct XmvBitReader {
     uint32_t cursor;
 } XmvBitReader;
 
-#define XMV_READ_CACHE_PAGES 4
-
-typedef struct XmvReadPage {
-    uint32_t va;
-    const uint8_t *ptr;
-} XmvReadPage;
-
-typedef struct XmvReadCache {
-    XmvReadPage pages[XMV_READ_CACHE_PAGES];
-    unsigned next;
-} XmvReadCache;
-
-/* VLC table and bitstream reads usually stay within a small set of guest
- * pages for one symbol. Cache those page translations for the duration of
- * this helper call, avoiding hle_va_rw's VA translation/copy loop per word.
- * Cross-page and non-RAM reads retain the original safe fallback. */
-static bool xmv_read_cached(XmvReadCache *cache, uint32_t va, void *out, size_t len)
+static bool xmv_read_u16(uint32_t va, uint16_t *value)
 {
-    const uint32_t page_off = va & (HLE_PAGE_SIZE - 1u);
-    if (len && len <= HLE_PAGE_SIZE - page_off) {
-        const uint32_t page_va = va & ~(HLE_PAGE_SIZE - 1u);
-        const uint8_t *page = NULL;
-        for (unsigned i = 0; i < XMV_READ_CACHE_PAGES; i++) {
-            if (cache->pages[i].ptr && cache->pages[i].va == page_va) {
-                page = cache->pages[i].ptr;
-                break;
-            }
-        }
-        if (!page) {
-            page = hle_va_read_page(page_va);
-            if (page) {
-                XmvReadPage *slot = &cache->pages[cache->next++ % XMV_READ_CACHE_PAGES];
-                slot->va = page_va;
-                slot->ptr = page;
-            }
-        }
-        if (page) {
-            memcpy(out, page + page_off, len);
-            return true;
-        }
-    }
-    return hle_va_rw(va, out, len, false) == 0;
+    return hle_va_rw(va, value, sizeof(*value), false) == 0;
 }
 
-static bool xmv_read_u16(XmvReadCache *cache, uint32_t va, uint16_t *value)
+static bool xmv_read_u32(uint32_t va, uint32_t *value)
 {
-    return xmv_read_cached(cache, va, value, sizeof(*value));
-}
-
-static bool xmv_read_u32(XmvReadCache *cache, uint32_t va, uint32_t *value)
-{
-    return xmv_read_cached(cache, va, value, sizeof(*value));
+    return hle_va_rw(va, value, sizeof(*value), false) == 0;
 }
 
 /* Emulate the exact x86 helper at 00365d95. Its ECX points to the bit-reader
@@ -182,9 +138,8 @@ static bool xmv_vlc_fastpath(const HleCpu *c, NcFrame *f)
     uint32_t result = 0;
     uint16_t root_entry = 0;
     bool found = false;
-    XmvReadCache read_cache = {0};
 
-    if (!xmv_read_u16(&read_cache, table, &root_entry)) {
+    if (!xmv_read_u16(table, &root_entry)) {
         return false;
     }
 
@@ -194,7 +149,7 @@ static bool xmv_vlc_fastpath(const HleCpu *c, NcFrame *f)
         const uint32_t root_bits = root_entry & 0x0fu;
 
         if ((int32_t)bits_left <= 0) {
-            if (!xmv_read_u32(&read_cache, cursor, &bit_buffer)) {
+            if (!xmv_read_u32(cursor, &bit_buffer)) {
                 return false;
             }
             cursor += 4;
