@@ -358,6 +358,17 @@ static void xmv_trace_hit(const HleCpu *c)
         s->context = 0;
         (void)hle_va_rw(c->regs[R_ESI] + 0x1c, &s->callback, sizeof(s->callback), false);
         (void)hle_va_rw(c->regs[R_ESI] + 0x24, &s->context, sizeof(s->context), false);
+        if (s->calls < 8) {
+            uint32_t ctx[8] = {0};
+            const bool have_ctx = s->context && !hle_va_rw(s->context, ctx, sizeof(ctx), false);
+            hle_log("hakuX-hle-xmv", "source-enter tid=%u call~%llu esi=%08x callback=%08x ctx=%08x ebp=%08x edi=%08x%s",
+                    s->tid, (unsigned long long)(s->calls + 1), c->regs[R_ESI], s->callback,
+                    s->context, c->regs[R_EBP], c->regs[R_EDI], have_ctx ? " ctx_words_present" : "");
+            if (have_ctx) {
+                hle_log("hakuX-hle-xmv", "source-ctx %08x: %08x %08x %08x %08x %08x %08x %08x %08x",
+                        s->context, ctx[0], ctx[1], ctx[2], ctx[3], ctx[4], ctx[5], ctx[6], ctx[7]);
+            }
+        }
         return;
     }
     if (va != KOTOR_XMV_SOURCE_RET || !s->active) {
@@ -387,6 +398,22 @@ static void xmv_trace_hit(const HleCpu *c)
     s->last_status = status;
     s->last_bytes = out_bytes;
     s->last_buffer = out_buffer;
+
+    static unsigned preview_count;
+    if (out_buffer && out_bytes >= 32 && preview_count < 12) {
+        uint8_t preview[32];
+        if (!hle_va_rw(out_buffer, preview, sizeof(preview), false)) {
+            char hex[32 * 3 + 1];
+            size_t used = 0;
+            for (unsigned i = 0; i < sizeof(preview); i++) {
+                used += (size_t)snprintf(hex + used, sizeof(hex) - used, "%02x%s",
+                                         preview[i], i + 1 == sizeof(preview) ? "" : " ");
+            }
+            hle_log("hakuX-hle-xmv", "source-data tid=%u call=%llu ptr=%08x bytes=%u prefix=%s",
+                    s->tid, (unsigned long long)s->calls, out_buffer, out_bytes, hex);
+            preview_count++;
+        }
+    }
 
     if (s->calls <= 24) {
         hle_log("hakuX-hle-xmv",
@@ -529,8 +556,57 @@ void hle_probe_hit(const HleCpu *c)
     }
 }
 
+/* Debug: HAKUX_HLE_PROBE_CODE="va:length,..." dumps guest XBE code bytes
+ * once after the title is loaded. Kept opt-in: this is for identifying the
+ * frame-level XMV decode boundary before installing a native decoder. */
+static void probe_dump_code_regions(void)
+{
+    static bool done;
+    if (done) {
+        return;
+    }
+    done = true;
+    const char *p = getenv("HAKUX_HLE_PROBE_CODE");
+    unsigned regions = 0;
+    while (p && *p && regions < 8) {
+        char *end = NULL;
+        const uint32_t va = (uint32_t)strtoul(p, &end, 16);
+        if (end == p) {
+            break;
+        }
+        uint32_t len = 96;
+        if (*end == ':') {
+            len = (uint32_t)strtoul(end + 1, &end, 10);
+        }
+        if (*end && *end != ',') {
+            break;
+        }
+        len = len > 128 ? 128 : len;
+        if (va && len) {
+            uint8_t bytes[128];
+            if (!hle_va_rw(va, bytes, len, false)) {
+                for (uint32_t off = 0; off < len; off += 16) {
+                    char line[64];
+                    size_t used = 0;
+                    const uint32_t n = MIN(16u, len - off);
+                    for (uint32_t i = 0; i < n && used + 4 < sizeof(line); i++) {
+                        used += (size_t)snprintf(line + used, sizeof(line) - used, "%02x%s",
+                                                 bytes[off + i], i + 1 == n ? "" : " ");
+                    }
+                    hle_log("hakuX-hle-code", "%08x: %s", va + off, line);
+                }
+            } else {
+                hle_log("hakuX-hle-code", "%08x: unreadable (%u bytes)", va, len);
+            }
+            regions++;
+        }
+        p = *end == ',' ? end + 1 : end;
+    }
+}
+
 unsigned hle_probe_register(void)
 {
+    probe_dump_code_regions();
     const char *e = getenv("HAKUX_HLE_PROBE");
     unsigned n = 0;
     memset(g_probe, 0, sizeof(g_probe));
