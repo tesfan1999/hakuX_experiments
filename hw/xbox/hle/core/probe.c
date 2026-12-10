@@ -52,7 +52,9 @@ static bool xmv_vlc_fastpath_enabled(void)
     return enabled;
 }
 
+static bool g_xmv_vlc_site_checked;
 static bool g_xmv_vlc_site_verified;
+static uint64_t g_xmv_vlc_verified_title_fp;
 
 static bool xmv_vlc_fastpath_site(uint32_t va)
 {
@@ -61,6 +63,17 @@ static bool xmv_vlc_fastpath_site(uint32_t va)
         return false;
     }
 
+    /* Re-check once if a different XBE is loaded into the same process. */
+    if (g_xmv_vlc_verified_title_fp != g_hle.title.fp) {
+        g_xmv_vlc_verified_title_fp = g_hle.title.fp;
+        g_xmv_vlc_site_checked = false;
+        g_xmv_vlc_site_verified = false;
+    }
+    if (g_xmv_vlc_site_checked) {
+        return g_xmv_vlc_site_verified;
+    }
+    g_xmv_vlc_site_checked = true;
+
     /* push ebx; push esi; push edi; mov esi,edx; push ecx; ... */
     static const uint8_t signature[] = {
         0x53, 0x56, 0x57, 0x8b, 0xf2, 0x51, 0x8b, 0x79, 0x08, 0x8b, 0x59, 0x04,
@@ -68,11 +81,9 @@ static bool xmv_vlc_fastpath_site(uint32_t va)
         0x7f, 0x08, 0x8b, 0x17, 0x83, 0xc7, 0x04, 0x83, 0xc3, 0x20, 0x3a, 0xd9,
     };
     uint8_t actual[sizeof(signature)];
-    if (hle_va_rw(va, actual, sizeof(actual), false) || memcmp(actual, signature, sizeof(actual))) {
-        return false;
-    }
-    g_xmv_vlc_site_verified = true;
-    return true;
+    g_xmv_vlc_site_verified =
+        !hle_va_rw(va, actual, sizeof(actual), false) && !memcmp(actual, signature, sizeof(actual));
+    return g_xmv_vlc_site_verified;
 }
 
 typedef struct XmvBitReader {
@@ -100,8 +111,8 @@ static bool xmv_read_u32(uint32_t va, uint32_t *value)
  * access, leave the frame untouched and let FEX execute the original code. */
 static bool xmv_vlc_fastpath(const HleCpu *c, NcFrame *f)
 {
-    if (c->eip != KOTOR_XMV_VLC_ENTRY || !g_xmv_vlc_site_verified ||
-        !xmv_vlc_fastpath_enabled()) {
+    if (c->eip != KOTOR_XMV_VLC_ENTRY || g_hle.title.xbe.title_id != 0x4c410003u ||
+        g_xmv_vlc_verified_title_fp != g_hle.title.fp || !g_xmv_vlc_site_verified) {
         return false;
     }
 
