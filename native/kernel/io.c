@@ -1044,6 +1044,11 @@ static void xmv_player_open_file(NcKernel *k, const NcFile *nf)
     } else if (nf->kind == F_HOST && nf->fd >= 0 && fstat(nf->fd, &st) == 0) {
         file_bytes = (uint64_t)st.st_size;
     }
+    /* Avoid rereading the whole movie when the title takes another handle
+     * to the same file while the native decoder is already running. */
+    if (hle_xmv_ffmpeg_player_is_open(nf->path, (size_t)file_bytes)) {
+        return;
+    }
     /* KOTOR's movies are small. Refuse suspicious sizes instead of letting
      * a malformed image force an unbounded allocation at file-open time. */
     if (!file_bytes || file_bytes > (64u << 20)) {
