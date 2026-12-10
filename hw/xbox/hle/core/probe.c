@@ -4,6 +4,7 @@
 #include "hw/xbox/hle/base.h"
 #include "hw/xbox/hle/hle.h"
 #include "hw/xbox/hle/core/probe.h"
+#include "hw/xbox/hle/host.h"
 #include "hw/xbox/hle/prop.h"
 #include "native/cpu/cpu.h"
 
@@ -93,14 +94,70 @@ typedef struct XmvBitReader {
     uint32_t cursor;
 } XmvBitReader;
 
-static bool xmv_read_u16(uint32_t va, uint16_t *value)
+/* A VLC symbol touches the bitstream and one or two VLC table pages. Cache
+ * direct host views for this one helper call instead of walking the guest
+ * page table through hle_va_rw() for every 16-bit lookup. */
+#define XMV_PAGE_CACHE_SLOTS 8u
+typedef struct XmvPageCache {
+    uint32_t va[XMV_PAGE_CACHE_SLOTS];
+    uint8_t *host[XMV_PAGE_CACHE_SLOTS];
+    unsigned replace;
+} XmvPageCache;
+
+static uint8_t *xmv_cached_page(XmvPageCache *cache, uint32_t va)
 {
-    return hle_va_rw(va, value, sizeof(*value), false) == 0;
+    const uint32_t page_va = va & ~(HLE_PAGE_SIZE - 1u);
+    for (unsigned i = 0; i < XMV_PAGE_CACHE_SLOTS; i++) {
+        if (cache->host[i] && cache->va[i] == page_va) {
+            return cache->host[i];
+        }
+    }
+
+    uint8_t *host = hle_va_page_ptr(page_va);
+    if (!host) {
+        return NULL;
+    }
+    const unsigned slot = cache->replace++ & (XMV_PAGE_CACHE_SLOTS - 1u);
+    cache->va[slot] = page_va;
+    cache->host[slot] = host;
+    return host;
 }
 
-static bool xmv_read_u32(uint32_t va, uint32_t *value)
+static bool xmv_read_bytes(XmvPageCache *cache, uint32_t va, void *dst, size_t size)
 {
-    return hle_va_rw(va, value, sizeof(*value), false) == 0;
+    if (size && size <= HLE_PAGE_SIZE &&
+        (va & (HLE_PAGE_SIZE - 1u)) <= HLE_PAGE_SIZE - size) {
+        uint8_t *page = xmv_cached_page(cache, va);
+        if (page) {
+            memcpy(dst, page + (va & (HLE_PAGE_SIZE - 1u)), size);
+            return true;
+        }
+    }
+    return hle_va_rw(va, dst, size, false) == 0;
+}
+
+static bool xmv_write_bytes(XmvPageCache *cache, uint32_t va, const void *src, size_t size)
+{
+    if (size && size <= HLE_PAGE_SIZE &&
+        (va & (HLE_PAGE_SIZE - 1u)) <= HLE_PAGE_SIZE - size) {
+        uint8_t *page = xmv_cached_page(cache, va);
+        if (page) {
+            hle_va_store(va, (uint32_t)size);
+            memcpy(page + (va & (HLE_PAGE_SIZE - 1u)), src, size);
+            return true;
+        }
+    }
+    return hle_va_rw(va, (void *)src, size, true) == 0;
+}
+
+static bool xmv_read_u16(XmvPageCache *cache, uint32_t va, uint16_t *value)
+{
+    return xmv_read_bytes(cache, va, value, sizeof(*value));
+}
+
+static bool xmv_read_u32(XmvPageCache *cache, uint32_t va, uint32_t *value)
+{
+    return xmv_read_bytes(cache, va, value, sizeof(*value));
 }
 
 /* Emulate the exact x86 helper at 00365d95. Its ECX points to the bit-reader
@@ -117,6 +174,7 @@ static bool xmv_vlc_fastpath(const HleCpu *c, NcFrame *f)
         return false;
     }
 
+    XmvPageCache page_cache = {0};
     const uint32_t state_va = c->regs[R_ECX];
     uint32_t return_pc = 0;
     XmvBitReader state;
@@ -124,8 +182,8 @@ static bool xmv_vlc_fastpath(const HleCpu *c, NcFrame *f)
      * partially cross into an unmapped page. The return target must be XBE
      * code before we emulate RET. */
     if ((state_va & (HLE_PAGE_SIZE - 1u)) > HLE_PAGE_SIZE - sizeof(state) ||
-        hle_va_rw(state_va, &state, sizeof(state), false) ||
-        hle_va_rw(c->regs[R_ESP], &return_pc, sizeof(return_pc), false) ||
+        !xmv_read_bytes(&page_cache, state_va, &state, sizeof(state)) ||
+        !xmv_read_bytes(&page_cache, c->regs[R_ESP], &return_pc, sizeof(return_pc)) ||
         !return_pc || !in_code(return_pc)) {
         return false;
     }
@@ -138,7 +196,7 @@ static bool xmv_vlc_fastpath(const HleCpu *c, NcFrame *f)
     uint16_t root_entry = 0;
     bool found = false;
 
-    if (!xmv_read_u16(table, &root_entry)) {
+    if (!xmv_read_u16(&page_cache, table, &root_entry)) {
         return false;
     }
 
@@ -148,7 +206,7 @@ static bool xmv_vlc_fastpath(const HleCpu *c, NcFrame *f)
         const uint32_t root_bits = root_entry & 0x0fu;
 
         if ((int32_t)bits_left <= 0) {
-            if (!xmv_read_u32(cursor, &bit_buffer)) {
+            if (!xmv_read_u32(&page_cache, cursor, &bit_buffer)) {
                 return false;
             }
             cursor += 4;
@@ -160,7 +218,7 @@ static bool xmv_vlc_fastpath(const HleCpu *c, NcFrame *f)
         uint32_t value;
         if (signed_bl < (int32_t)root_bits) {
             uint16_t following = 0;
-            if (!xmv_read_u16(cursor + 2, &following)) {
+            if (!xmv_read_u16(&page_cache, cursor + 2, &following)) {
                 return false;
             }
             value = (bit_buffer << 16) | following;
@@ -176,7 +234,7 @@ static bool xmv_vlc_fastpath(const HleCpu *c, NcFrame *f)
         table += (index + 1u) << 1;
 
         uint16_t entry = 0;
-        if (!xmv_read_u16(table, &entry)) {
+        if (!xmv_read_u16(&page_cache, table, &entry)) {
             return false;
         }
         result = (uint32_t)entry >> 4;
@@ -190,7 +248,7 @@ static bool xmv_vlc_fastpath(const HleCpu *c, NcFrame *f)
         /* A zero low nibble selects a deeper table. The fetched word is also
          * the next iteration's root entry, so keep it instead of reloading. */
         table += result << 1;
-        if (!xmv_read_u16(table, &root_entry)) {
+        if (!xmv_read_u16(&page_cache, table, &root_entry)) {
             return false;
         }
         bits_left -= (uint32_t)root_entry >> 4;
@@ -201,7 +259,7 @@ static bool xmv_vlc_fastpath(const HleCpu *c, NcFrame *f)
     }
 
     if ((int32_t)bits_left <= 0) {
-        if (!xmv_read_u32(cursor, &bit_buffer)) {
+        if (!xmv_read_u32(&page_cache, cursor, &bit_buffer)) {
             return false;
         }
         cursor += 4;
@@ -211,7 +269,7 @@ static bool xmv_vlc_fastpath(const HleCpu *c, NcFrame *f)
     state.bit_buffer = bit_buffer;
     state.bits_left = bits_left;
     state.cursor = cursor;
-    if (hle_va_rw(state_va, &state, sizeof(state), true)) {
+    if (!xmv_write_bytes(&page_cache, state_va, &state, sizeof(state))) {
         return false;
     }
 
@@ -223,7 +281,7 @@ static bool xmv_vlc_fastpath(const HleCpu *c, NcFrame *f)
     static bool logged;
     if (!logged) {
         logged = true;
-        hle_log("hakuX-hle-xmv", "native VLC fastpath active (LA-003 00365d95)");
+        hle_log("hakuX-hle-xmv", "native VLC page-cache fastpath active (LA-003 00365d95)");
     }
     return true;
 }
