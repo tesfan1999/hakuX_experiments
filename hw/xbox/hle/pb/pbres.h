@@ -22,6 +22,10 @@ uint32_t hle_draw_tex_bytes(const uint32_t h5[5]);
 /* The video overlay's surface (header words h5, YUY2 / UYVY) as B8G8R8A8 in
  * the arena: its offset, HLE_ARENA_FULL = none. */
 uint32_t hle_draw_overlay_upload(const uint32_t h5[5], uint32_t *w, uint32_t *h);
+/* The same overlay upload for a native, packed YUY2 frame outside guest RAM. */
+uint32_t hle_draw_overlay_upload_yuy2(const uint8_t *src, uint32_t pitch,
+                                       uint32_t w, uint32_t h,
+                                       uint32_t *out_w, uint32_t *out_h);
 /* NV2A / Xbox D3D primitive types (1 points .. 10 polygon): the Vulkan
  * topology they are drawn with, the index count after conversion, and the
  * converted indices (in NULL: 0..n-1; rebased by -base). */
