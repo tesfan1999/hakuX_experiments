@@ -130,6 +130,23 @@ int hle_va_rw(uint32_t va, void *buf, size_t len, bool write)
     return 0;
 }
 
+/* The returned pointer addresses vm->phys, not a protected guest mapping.
+ * The caller caches it only for one guest helper call, so the mapping cannot
+ * be recycled while the pointer is live. This is read-only: writes must go
+ * through hle_va_rw() to preserve the normal dirty/write-tracking semantics. */
+uint8_t *hle_va_page_ptr(uint32_t page_va)
+{
+    if (!g_vm || (page_va & (NC_PAGE - 1u)) || page_va >= 0xFD000000u) {
+        return NULL;
+    }
+    const uint32_t pa = va_to_pa(page_va);
+    if (pa == UINT32_MAX || (pa & (NC_PAGE - 1u)) ||
+        pa >= g_vm->ram_size || g_vm->ram_size - pa < NC_PAGE) {
+        return NULL;
+    }
+    return g_vm->phys + pa;
+}
+
 /* ---------------------------------------------------------- configuration */
 
 const char *hle_host_base_path(void)
