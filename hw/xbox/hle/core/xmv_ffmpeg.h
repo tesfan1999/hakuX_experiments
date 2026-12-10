@@ -45,7 +45,8 @@ void hle_xmv_ffmpeg_player_close(void);
 int hle_xmv_ffmpeg_player_next_yuy2(uint32_t width, uint32_t height,
                                      uint8_t *dst, size_t dst_size,
                                      uint32_t dst_pitch, int64_t *pts_ms);
-/* One frame per XMV video packet; 1 frame, 0 EOF/inactive, negative AVERROR. */
+/* Queue one video-frame decode. Returns 1 when native playback is active,
+ * 0 if no native frame could be produced yet. Decode runs on a worker thread. */
 int hle_xmv_ffmpeg_player_decode_next(void);
 /* Copy the latest native YUY2 frame for the display thread. */
 bool hle_xmv_ffmpeg_player_copy_latest(uint8_t *dst, size_t dst_size,
