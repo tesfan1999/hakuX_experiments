@@ -40,6 +40,7 @@ void hle_xmv_ffmpeg_close(HleXmvFfmpeg *decoder);
 /* KOTOR playback bridge. Takes ownership of owned_data on every return path.
  * The active player is selected by the XMV file opened by the title. */
 int hle_xmv_ffmpeg_player_open(const char *path, uint8_t *owned_data, size_t size);
+bool hle_xmv_ffmpeg_player_is_open(const char *path, size_t size);
 void hle_xmv_ffmpeg_player_close(void);
 int hle_xmv_ffmpeg_player_next_yuy2(uint32_t width, uint32_t height,
                                      uint8_t *dst, size_t dst_size,
