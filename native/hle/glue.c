@@ -259,6 +259,9 @@ void nc_hle_hook(NcKernel *k, NcFrame *f)
     env->eflags = nc_frame_if(f) ? 0x202u : 0x002u;
     env->fs_base = g_fs_base;
     if (hle_probe_at(env->eip)) {
+        if (hle_probe_xmv_frame_fastpath(env, f)) {
+            return; /* native WMV2 frame decoded; resume after the guest decoder call */
+        }
         if (hle_probe_xmv_vlc_fastpath(env, f)) {
             return; /* native XMV VLC result; EIP now points at the guest return address */
         }
