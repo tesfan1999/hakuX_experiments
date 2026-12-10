@@ -104,6 +104,16 @@ jobs:
       - name: Build native core
         run: ninja -C build/native/core -j 2 hakuxcore
 
+      # Keep the unstripped binary so profiler host+ offsets can be resolved
+      # without asking contributors to clone/build locally.
+      - name: Upload unstripped native core for symbolization
+        uses: actions/upload-artifact@v4
+        with:
+          name: hakuX-native-symbols
+          path: build/native/core/libhakuxcore.so
+          if-no-files-found: error
+          retention-days: 14
+
       - name: Copy native libraries into the Android app
         run: bash tools/native/app-libs.sh build/native/core
 
