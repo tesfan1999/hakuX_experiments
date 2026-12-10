@@ -7,6 +7,7 @@
 #include "hw/xbox/hle/core/image.h"
 #include "hw/xbox/hle/core/probe.h"
 #include "hw/xbox/hle/core/xbe_guest.h"
+#include "hw/xbox/hle/core/xmv_ffmpeg.h"
 #include "hw/xbox/hle/pb/pbmode.h"
 
 #define MAX_IMAGE (64u << 20)
@@ -26,6 +27,7 @@ bool hle_title_in_lib(uint32_t va)
 
 void hle_title_stop(void)
 {
+    hle_xmv_ffmpeg_player_close();
     hle_pb_stop();
     memset(&g_hle.title, 0, sizeof(g_hle.title));
 }
