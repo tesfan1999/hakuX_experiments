@@ -565,6 +565,20 @@ static void probe_dump_code_regions(void)
     }
     done = true;
     const char *p = getenv("HAKUX_HLE_PROBE_CODE");
+#ifdef __ANDROID__
+    /* The Android app cannot conveniently pass a process environment
+     * variable, so expose the same one-shot XBE code dump through a property.
+     * Set before launching the title, e.g.
+     * debug.hakux.xmvcode=00361d00,00361f00,... */
+    char property[PROP_VALUE_MAX] = "";
+    if (!p || !p[0]) {
+        hle_prop_get("debug.hakux.xmvcode", property);
+        p = property;
+    }
+#endif
+    if (p && p[0]) {
+        hle_log("hakuX-hle-code", "dumping requested XBE regions: %s", p);
+    }
     unsigned regions = 0;
     while (p && *p && regions < 8) {
         char *end = NULL;
