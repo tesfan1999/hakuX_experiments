@@ -17,8 +17,6 @@ extern "C" {
 /* Before the guest runs: the HLE layer's init (posture from HAKUX_HLE_MODE;
  * off unless set) and, if active, its title start (push-buffer mode). */
 void nc_hle_boot(NcKernel *k, NcVm *vm, NcCpu *cpu, const NcCpuContext *boot);
-/* A disc XMV opened by the title: ownership of owned_data transfers here. */
-void nc_hle_xmv_open(const char *path, uint8_t *owned_data, size_t size);
 
 /* Why the title can't run on this device (the HLE GPU did not start), or
  * NULL. */
