@@ -4,7 +4,6 @@
 #include "hw/xbox/hle/base.h"
 #include "hw/xbox/hle/hle.h"
 #include "hw/xbox/hle/host.h"
-#include "hw/xbox/hle/core/xmv_ffmpeg.h"
 #include "hw/xbox/hle/pb/kelvin.h"
 #include "hw/xbox/hle/front/cmd.h"
 #include "hw/xbox/hle/front/fe.h"
@@ -1715,54 +1714,6 @@ void hle_pbd_gamma(const uint8_t rgb[3][256])
         hle_log("hakuX-hle-pb", "gamma ramp r=%u,%u,%u,%u g=%u,%u b=%u,%u", rgb[0][0], rgb[0][64],
                 rgb[0][128], rgb[0][255], rgb[1][128], rgb[1][255], rgb[2][128], rgb[2][255]);
     }
-}
-
-/* KOTOR's native XMV frames are written into the same linear YUY2 source
- * surface that PVIDEO scans out. If the surface isn't configured yet, has a
- * different format, or doesn't match the file's dimensions, let the original
- * x86 decoder run instead. */
-bool hle_pbd_xmv_decode_frame(void)
-{
-    if (!g_pd.on || !g_pd.device) {
-        return false;
-    }
-
-    const uint32_t size_in = hle_host_gpu_reg(0x008928);
-    if (size_in == 0xFFFFFFFFu) {
-        return false;
-    }
-    const uint32_t width = size_in & 0x7FFu;
-    const uint32_t height = (size_in >> 16) & 0x7FFu;
-    const uint32_t base = hle_host_gpu_reg(0x008900);
-    const uint32_t offset = hle_host_gpu_reg(0x008920);
-    const uint32_t fmt = hle_host_gpu_reg(0x008958);
-    const uint32_t pitch = fmt & 0x1FFFu;
-
-    /* PVIDEO format 1 is packed YUY2. FFmpeg's output is exactly Y0 U Y1 V. */
-    if (((fmt >> 16) & 3u) != 1u || !width || !height || (width & 1u) ||
-        pitch < width * 2u || (uint64_t)pitch * height > UINT32_MAX) {
-        return false;
-    }
-
-    const uint32_t pa = (base + offset) & 0x0FFFFFFFu;
-    const uint32_t bytes = pitch * height;
-    uint8_t *dst = hle_pa_ptr(pa, bytes);
-    if (!dst) {
-        return false;
-    }
-
-    /* Complete any older GPU-to-RAM copy before the host decoder writes the
-     * next frame; this is the same dependency used by the normal overlay path. */
-    coh_pend_wait(pa, bytes);
-
-    const int ret = hle_xmv_ffmpeg_player_next_yuy2(width, height, dst, bytes,
-                                                    pitch, NULL);
-    if (ret != 1) {
-        return false;
-    }
-
-    hle_host_mem_set_dirty(pa, bytes);
-    return true;
 }
 
 void hle_pbd_overlay(bool show)
