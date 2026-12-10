@@ -34,8 +34,6 @@ bool hle_pbd_flip_due(void);
  * (buffer 0: YUY2 / UYVY at BASE + OFFSET, SIZE_IN onto POINT_OUT /
  * SIZE_OUT) goes over each presented frame, or none when stopped. */
 void hle_pbd_overlay(bool show);
-/* KOTOR's guarded XMV frame replacement; false means use the guest decoder. */
-bool hle_pbd_xmv_decode_frame(void);
 /* debug: the skipped draws by reason, " reason=n ..." */
 void hle_pbd_skip_reasons(char *buf, size_t len);
 /* debug: overlay updates sent to the back end */
