@@ -7,6 +7,7 @@
 #include "hw/xbox/hle/host.h"
 #include "hw/xbox/hle/prop.h"
 #include "native/cpu/cpu.h"
+#include "hw/xbox/hle/core/xmv_ffmpeg.h"
 
 #include <time.h>
 
@@ -16,6 +17,8 @@
  * the supplied LA-003 XBE. The native replacement below is opt-in and only
  * accepted when the executable bytes match this revision. */
 #define KOTOR_XMV_VLC_ENTRY 0x00365d95u
+/* XMV video frame packet decoder call, whose callee is the WMV2 decode path. */
+#define KOTOR_XMV_FRAME_CALL 0x003622f1u
 
 static bool in_code(uint32_t va);
 
@@ -87,6 +90,82 @@ static bool xmv_vlc_fastpath_site(uint32_t va)
         !hle_va_rw(va, actual, sizeof(actual), false) && !memcmp(actual, signature, sizeof(actual));
     return g_xmv_vlc_site_verified;
 }
+
+static bool g_xmv_frame_site_checked;
+static bool g_xmv_frame_site_verified;
+static uint64_t g_xmv_frame_verified_title_fp;
+
+/* The LA-003 packet loop extracts the XMV video frame header at 003622c4:
+ * timestamp = header >> 17, byte count = (header & 0x1ffff) * 4 + 4.
+ * It stores those values and the frame-data pointer in the decoder context,
+ * pushes that context, then calls 00364c36 at 003622f1. Its caller consumes
+ * the entire frame packet from [ebp+8] and does not clean the pushed context,
+ * so the decoder's return convention is ret 4. */
+static bool xmv_frame_fastpath_site(uint32_t va)
+{
+    if (va != KOTOR_XMV_FRAME_CALL || g_hle.title.xbe.title_id != 0x4c410003u) {
+        return false;
+    }
+
+    if (g_xmv_frame_verified_title_fp != g_hle.title.fp) {
+        g_xmv_frame_verified_title_fp = g_hle.title.fp;
+        g_xmv_frame_site_checked = false;
+        g_xmv_frame_site_verified = false;
+    }
+    if (g_xmv_frame_site_checked) {
+        return g_xmv_frame_site_verified;
+    }
+    g_xmv_frame_site_checked = true;
+
+    /* call 00364c36: exact LA-003 call displacement at the video-frame site. */
+    static const uint8_t signature[] = {0xE8, 0x40, 0x29, 0x00, 0x00};
+    uint8_t actual[sizeof(signature)];
+    g_xmv_frame_site_verified =
+        !hle_va_rw(va, actual, sizeof(actual), false) && !memcmp(actual, signature, sizeof(actual));
+    return g_xmv_frame_site_verified;
+}
+
+static bool xmv_frame_fastpath(const HleCpu *c, NcFrame *f)
+{
+    if (c->eip != KOTOR_XMV_FRAME_CALL ||
+        g_hle.title.xbe.title_id != 0x4c410003u ||
+        g_xmv_frame_verified_title_fp != g_hle.title.fp ||
+        !g_xmv_frame_site_verified) {
+        return false;
+    }
+
+    /* The callsite has pushed ESI as its sole stack argument. Do not alter
+     * guest execution unless the active XMV's native decoder supplied a frame. */
+    uint32_t context = 0;
+    if (hle_va_rw(c->regs[R_ESP], &context, sizeof(context), false) ||
+        context != c->regs[R_ESI]) {
+        return false;
+    }
+    if (hle_xmv_ffmpeg_player_decode_next() != 1) {
+        return false;
+    }
+
+    /* Emulate the matched callee's RET 4 at the call instruction: the call
+     * itself has not pushed a return address yet, so only the pushed ESI
+     * argument is removed. The caller then advances by its untouched frame
+     * byte count in [ebp+8], preserving packet timing and stream accounting. */
+    nc_frame_set_gpr(f, R_ESP, c->regs[R_ESP] + 4u);
+    nc_frame_set_eip(f, c->eip + 5u);
+
+    static bool logged;
+    if (!logged) {
+        logged = true;
+        hle_log("hakuX-hle-xmv", "native FFmpeg WMV2 frame path active at 003622f1 (LA-003)");
+    }
+    return true;
+}
+#else
+static bool xmv_frame_fastpath_site(uint32_t va)
+{
+    (void)va;
+    return false;
+}
+#endif
 
 typedef struct XmvBitReader {
     uint32_t bit_buffer;
@@ -477,7 +556,7 @@ static void backtrace(uint32_t esp, uint32_t va)
 
 bool hle_probe_at(uint32_t va)
 {
-    if (xmv_trace_site(va) || xmv_vlc_fastpath_site(va)) {
+    if (xmv_trace_site(va) || xmv_vlc_fastpath_site(va) || xmv_frame_fastpath_site(va)) {
         return true;
     }
     for (unsigned i = 0; i < MAX_PROBES && g_probe[i].va; i++) {
@@ -492,6 +571,17 @@ bool hle_probe_xmv_vlc_fastpath(const HleCpu *c, NcFrame *f)
 {
 #ifdef __ANDROID__
     return xmv_vlc_fastpath(c, f);
+#else
+    (void)c;
+    (void)f;
+    return false;
+#endif
+}
+
+bool hle_probe_xmv_frame_fastpath(const HleCpu *c, NcFrame *f)
+{
+#ifdef __ANDROID__
+    return xmv_frame_fastpath(c, f);
 #else
     (void)c;
     (void)f;
