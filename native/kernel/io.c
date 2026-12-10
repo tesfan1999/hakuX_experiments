@@ -14,7 +14,10 @@
 #include "native/kernel/kernel.h"
 #include "native/core/irq.h"
 #include "native/core/xdvdfs.h"
+#ifdef __ANDROID__
 #include "hw/xbox/hle/core/xmv_ffmpeg.h"
+#endif
+
 
 #include <ctype.h>
 #include <dirent.h>
@@ -1018,6 +1021,7 @@ static bool resolve_name(NcKernel *k, uint32_t root, char *name, size_t cap)
     return true;
 }
 
+#ifdef __ANDROID__
 /* A title's XMV movie is immutable while open. Keep one contiguous copy
  * for FFmpeg's seekable XMV demuxer; the original file handle and audio reads
  * continue through the ordinary Xbox I/O path. */
@@ -1082,6 +1086,7 @@ static void xmv_player_open_file(NcKernel *k, const NcFile *nf)
                nf->path, (unsigned long long)file_bytes);
     }
 }
+#endif
 
 /* Opens (and creates) a file for NtCreateFile/NtOpenFile. Returns the status;
  * *info receives the IoStatusBlock information. */
@@ -1259,7 +1264,9 @@ static uint32_t do_open(NcKernel *k, uint32_t access, uint32_t attrs, uint32_t d
         snprintf(nf->host, sizeof(nf->host), "%s", host);
     }
     snprintf(nf->path, sizeof(nf->path), "%s", path);
+#ifdef __ANDROID__
     xmv_player_open_file(k, nf);
+#endif
     nf->async = !(options & FILE_SYNCHRONOUS_IO);
     nf->no_buffering = (options & FILE_NO_INTERMEDIATE_BUFFERING) != 0;
     nf->can_write = (access & ACCESS_WRITES) != 0;
