@@ -9,6 +9,7 @@
 #ifndef HW_XBOX_HLE_CORE_XMV_FFMPEG_H
 #define HW_XBOX_HLE_CORE_XMV_FFMPEG_H
 
+#include <stdbool.h>
 #include <stddef.h>
 #include <stdint.h>
 
@@ -35,5 +36,13 @@ int hle_xmv_ffmpeg_next_yuy2(HleXmvFfmpeg *decoder, uint8_t *dst,
                              int64_t *pts_ms);
 
 void hle_xmv_ffmpeg_close(HleXmvFfmpeg *decoder);
+
+/* KOTOR playback bridge. Takes ownership of owned_data on every return path.
+ * The active player is selected by the XMV file opened by the title. */
+int hle_xmv_ffmpeg_player_open(const char *path, uint8_t *owned_data, size_t size);
+void hle_xmv_ffmpeg_player_close(void);
+int hle_xmv_ffmpeg_player_next_yuy2(uint32_t width, uint32_t height,
+                                     uint8_t *dst, size_t dst_size,
+                                     uint32_t dst_pitch, int64_t *pts_ms);
 
 #endif
