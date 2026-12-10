@@ -1755,9 +1755,8 @@ bool hle_pbd_xmv_decode_frame(void)
      * next frame; this is the same dependency used by the normal overlay path. */
     coh_pend_wait(pa, bytes);
 
-    int64_t pts_ms = AV_NOPTS_VALUE;
     const int ret = hle_xmv_ffmpeg_player_next_yuy2(width, height, dst, bytes,
-                                                    pitch, &pts_ms);
+                                                    pitch, NULL);
     if (ret != 1) {
         return false;
     }
