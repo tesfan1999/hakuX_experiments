@@ -91,6 +91,18 @@ static bool xmv_vlc_fastpath_site(uint32_t va)
     return g_xmv_vlc_site_verified;
 }
 
+static bool xmv_ffmpeg_fastpath_enabled(void)
+{
+    static unsigned polls;
+    static bool enabled;
+    if ((polls++ & 63u) == 0) {
+        char v[PROP_VALUE_MAX] = "";
+        hle_prop_get("debug.hakux.xmvffmpeg", v);
+        enabled = !strcmp(v, "1");
+    }
+    return enabled;
+}
+
 static bool g_xmv_frame_site_checked;
 static bool g_xmv_frame_site_verified;
 static uint64_t g_xmv_frame_verified_title_fp;
@@ -103,7 +115,8 @@ static uint64_t g_xmv_frame_verified_title_fp;
  * so the decoder's return convention is ret 4. */
 static bool xmv_frame_fastpath_site(uint32_t va)
 {
-    if (va != KOTOR_XMV_FRAME_CALL || g_hle.title.xbe.title_id != 0x4c410003u) {
+    if (va != KOTOR_XMV_FRAME_CALL || g_hle.title.xbe.title_id != 0x4c410003u ||
+        !xmv_ffmpeg_fastpath_enabled()) {
         return false;
     }
 
