@@ -278,7 +278,7 @@ extern "C" NcCpu* nc_cpu_create(const NcCpuConfig* cfg, uint32_t fs_base) {
   // work for cache maintenance. Defaults preserve hakuX's existing settings.
   auto property_is = [](const char* name, const char* expected) {
     const char* e = getenv(name);
-    char v[PROP_VALUE_MAX] = "";
+    char v[64] = "";
 #ifdef __ANDROID__
     hle_prop_get(name, v);
 #endif
