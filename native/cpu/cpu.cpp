@@ -273,7 +273,32 @@ extern "C" NcCpu* nc_cpu_create(const NcCpuConfig* cfg, uint32_t fs_base) {
   FEXCore::Config::ReloadMetaLayer();
   FEXCore::Config::Set(FEXCore::Config::CONFIG_IS64BIT_MODE, "0");
   FEXCore::Config::Set(FEXCore::Config::CONFIG_TSOENABLED, "0");
-  FEXCore::Config::Set(FEXCore::Config::CONFIG_MULTIBLOCK, "1");
+  // KOTOR XMV A/B switches. Multi-block compilation trades larger JIT
+  // translations for fewer dispatches; the L2 block cache trades host lookup
+  // work for cache maintenance. Defaults preserve hakuX's existing settings.
+  auto property_is = [](const char* name, const char* expected) {
+    const char* e = getenv(name);
+    char v[PROP_VALUE_MAX] = "";
+#ifdef __ANDROID__
+    hle_prop_get(name, v);
+#endif
+    return (e && !strcmp(e, expected)) || !strcmp(v, expected);
+  };
+  const bool fex_multiblock_off =
+      property_is("NC_FEX_MULTIBLOCK", "0") ||
+      property_is("debug.hakux.fex_multiblock", "0");
+  const bool fex_l2_off =
+      property_is("NC_FEX_L2", "0") ||
+      property_is("debug.hakux.fex_l2", "0");
+  FEXCore::Config::Set(FEXCore::Config::CONFIG_MULTIBLOCK,
+                       fex_multiblock_off ? "0" : "1");
+  FEXCore::Config::Set(FEXCore::Config::CONFIG_DISABLEL2CACHE,
+                       fex_l2_off ? "1" : "0");
+  if (fex_multiblock_off || fex_l2_off) {
+    nc_log("hakuX-native", "cpu: FEX A/B multiblock=%s L2-cache=%s",
+           fex_multiblock_off ? "off" : "on",
+           fex_l2_off ? "off" : "on");
+  }
   // x87 at 64-bit precision: Xbox titles set the FPU to single/double precision.
   // A/B switch (NC_FEX_X87=80, or debug.hakux.fex_x87=80): the full 80-bit x87.
   bool x87_full = false;
@@ -312,7 +337,7 @@ extern "C" NcCpu* nc_cpu_create(const NcCpuConfig* cfg, uint32_t fs_base) {
   // The dispatcher's inline block lookup: every system op (kernel calls, HLE
   // hooks: a million a second) returns through the loop top, which without
   // the L2 cache looked the block up in C++, two FPCR writes and all.
-  FEXCore::Config::Set(FEXCore::Config::CONFIG_DISABLEL2CACHE, "0");
+  // CONFIG_DISABLEL2CACHE is set above alongside the multi-block A/B switch.
   // A/B switch (NC_FEX_AFP=0, or debug.hakux.fex_afp=0): FEX without the
   // Arm alternate floating point (FPCR.AH/NEP): no FPCR writes around each
   // host call, a little more code for scalar SSE and min/max.
